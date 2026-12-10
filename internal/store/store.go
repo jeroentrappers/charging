@@ -659,30 +659,43 @@ func (s *Store) CheapestNearby(ctx context.Context, q NearbyQuery) ([]NearbyChar
 		LEFT JOIN charger_status st ON st.charger_id = c.id
 		LEFT JOIN tariff_version tv ON tv.charger_id = c.id AND tv.observed_to IS NULL
 		LEFT JOIN cpo p ON p.id = c.cpo_id
-		WHERE (NOT $6 OR (COALESCE(st.available_count,0) > 0 AND %s))
+		WHERE ST_DWithin(c.geom, ST_SetSRID(ST_MakePoint($2,$1),4326)::geography, $3)
+		  AND (NOT $6 OR (COALESCE(st.available_count,0) > 0 AND %s))
 		  AND ($10 OR NOT (%s))
 		ORDER BY dist ASC
 		LIMIT $7`, freshExpr, freshExpr, supersededByRicherSource)
 	// Narrow to the nearest chargers on the charger table alone before joining
 	// status and tariff: a 50 km search in the Randstad matched 82k chargers and
-	// joined every one of them only to keep the nearest 3000. Twice the limit
-	// leaves room for the duplicates the outer filter drops. "Available only" can
-	// drop far more than that, so it keeps the whole radius (LIMIT NULL = all).
+	// joined every one of them only to keep the nearest 3000. The candidates come
+	// from a nearest-first (KNN) walk of the geo index that stops at twice the
+	// limit, leaving room for the duplicates the outer filter drops; the radius is
+	// applied to those. Filtering the radius inside the walk instead makes the
+	// planner compute the exact distance of every charger in the bounding box
+	// first (168k around Amsterdam, ~0.6 s against ~0.07 s).
+	//
+	// "Available only" can drop far more than twice the limit, so it takes every
+	// charger in the radius (LIMIT NULL = all). It, and a plug or power filter
+	// that may match fewer chargers than the limit in the whole of Europe, keep
+	// the radius in the walk: unbounded, a KNN walk would visit the whole table.
+	var candidates *int
+	radiusInWalk := "true"
+	if q.OnlyAvail || q.PlugType != "" || q.MinPowerKW > 0 {
+		radiusInWalk = "ST_DWithin(c.geom, ST_SetSRID(ST_MakePoint($2,$1),4326)::geography, $3)"
+	}
+	if !q.OnlyAvail {
+		n := 2 * q.Limit
+		candidates = &n
+	}
 	query = `
 		WITH cand AS MATERIALIZED (
 			SELECT * FROM charger c
 			WHERE NOT c.retired
-			  AND ST_DWithin(c.geom, ST_SetSRID(ST_MakePoint($2,$1),4326)::geography, $3)
+			  AND ` + radiusInWalk + `
 			  AND ($4 = 0 OR COALESCE(c.power_kw,0) >= $4)
 			  AND ($5 = '' OR upper(replace(c.plug_type,'_','')) = upper(replace($5,'_','')))
 			  AND ($9 OR NOT c.private)
 			ORDER BY c.geom <-> ST_SetSRID(ST_MakePoint($2,$1),4326)::geography
 			LIMIT $11)` + query
-	var candidates *int
-	if !q.OnlyAvail {
-		n := 2 * q.Limit
-		candidates = &n
-	}
 
 	rows, err := s.Pool.Query(ctx, query,
 		q.Lat, q.Lon, q.RadiusM, q.MinPowerKW, q.PlugType, q.OnlyAvail, q.Limit, staleSecs, q.IncludePrivate, q.IncludeDuplicates, candidates)
