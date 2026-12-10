@@ -132,6 +132,13 @@ func TestRehashTariffs_DB(t *testing.T) {
 	if cur != parkingFirst.Hash() || cur != energyFirst.Hash() {
 		t.Fatal("open version does not carry the order-independent hash")
 	}
+
+	// A second run finds nothing to do and does not mistake the new hashes for
+	// rows it cannot account for.
+	again, err := s.RehashTariffs(ctx, 1000, false, nil)
+	if err != nil || again.Merged != 0 || again.Rehashed != 0 || again.LegacyMismatch != 0 {
+		t.Fatalf("second run: %+v err=%v, want a no-op", again, err)
+	}
 }
 
 func countVersions(t *testing.T, s *Store, chargerID int64) int {

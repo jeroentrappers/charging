@@ -74,8 +74,8 @@ func PlanRehash(versions []RehashVersion) RehashPlan {
 // RehashStats summarizes a RehashTariffs run.
 type RehashStats struct {
 	Chargers, Versions, Rehashed, Merged int
-	// LegacyMismatch counts rows whose stored hash does not match the PREVIOUS
-	// hash algorithm applied to the stored components. It should be ~0: if it is
+	// LegacyMismatch counts rows whose stored hash matches neither the current
+	// nor the PREVIOUS hash algorithm applied to the stored components. It should be ~0: if it is
 	// not, the stored components do not round-trip and rehashing them would
 	// churn every charger, so the run stops before writing.
 	LegacyMismatch int
@@ -152,7 +152,9 @@ func (s *Store) loadRehashBatch(ctx context.Context, lo, hi int64) ([]RehashVers
 			return nil, 0, fmt.Errorf("version %d: decode components: %w", v.ID, err)
 		}
 		v.NewHash = t.Hash()
-		if legacyTariffHash(t) != v.Hash {
+		// A row already rehashed carries the new hash; one never rehashed, the
+		// legacy one. Anything else we cannot account for.
+		if v.Hash != v.NewHash && legacyTariffHash(t) != v.Hash {
 			mismatch++
 			v.NewHash = v.Hash // never touch a row we cannot account for
 		}
