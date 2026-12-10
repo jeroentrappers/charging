@@ -5,6 +5,9 @@
 services:
   db:
     image: {{ db_image }}
+    # The whole database (~2 GB after the tariff rehash) fits in memory on this
+    # 125 GB box; the image default of 128 MB kept evicting the charger table.
+    command: ["postgres", "-c", "shared_buffers=1GB"]
   api:
     ports: !override
       - "127.0.0.1:{{ api_loopback_port }}:8080"
