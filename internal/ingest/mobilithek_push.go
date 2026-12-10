@@ -182,6 +182,7 @@ func (e *Engine) seedAndHeartbeat(ctx context.Context, cpoID, operator string, c
 // a bad row is logged and skipped. Caller holds the per-CPO lock.
 func (e *Engine) applyTable(ctx context.Context, cpoID string, conns []model.Connector, tariffs map[string]model.Tariff) (n int) {
 	var pricedSeen []string
+	conns = e.dropImplausible(cpoID, "", conns)
 	for _, conn := range conns {
 		conn.CPOID = cpoID
 		id, uerr := e.upsertConnector(ctx, conn)

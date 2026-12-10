@@ -40,7 +40,7 @@ func (s *Store) SourceHealthAll(ctx context.Context) ([]SourceHealth, error) {
 		       max(lr.finished_at) AS last_run_at,
 		       COALESCE(max(lr.error), '') AS last_run_error
 		FROM cpo p
-		LEFT JOIN charger c            ON c.cpo_id = p.id
+		LEFT JOIN charger c            ON c.cpo_id = p.id AND NOT c.retired
 		LEFT JOIN charger_status st    ON st.charger_id = c.id
 		LEFT JOIN tariff_version tv    ON tv.charger_id = c.id AND tv.observed_to IS NULL
 		LEFT JOIN LATERAL (

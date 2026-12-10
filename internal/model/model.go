@@ -8,7 +8,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"math"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -85,6 +87,12 @@ type Tariff struct {
 // independent of element ordering and ignoring last_updated. Two tariffs with
 // the same hash are considered economically identical, so no new historical
 // version is recorded.
+//
+// Ordering is ignored at every level, not just across elements: NDW's DOT-NL
+// file lists the same element's price components (ENERGY, TIME, PARKING_TIME)
+// in a different order from day to day, and the restriction's weekdays can move
+// too. Hashing them in feed order opened a new version for an unchanged price
+// every day, so a charger alternated between two "different" tariffs.
 func (t Tariff) Hash() string {
 	h := sha256.New()
 	h.Write([]byte(t.Currency))
@@ -92,7 +100,7 @@ func (t Tariff) Hash() string {
 	// Canonicalize: sort element fingerprints so ordering can't change the hash.
 	prints := make([]string, 0, len(t.Elements))
 	for _, el := range t.Elements {
-		b, _ := json.Marshal(el)
+		b, _ := json.Marshal(canonicalElement(el))
 		prints = append(prints, string(b))
 	}
 	slices.Sort(prints)
@@ -103,5 +111,71 @@ func (t Tariff) Hash() string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// canonicalElement returns a copy of el with its price components and weekdays
+// in a fixed order, for hashing. el itself is left untouched: callers keep the
+// feed's order for storage and display.
+func canonicalElement(el TariffElement) TariffElement {
+	out := TariffElement{PriceComponents: slices.Clone(el.PriceComponents)}
+	slices.SortFunc(out.PriceComponents, func(a, b PriceComponent) int {
+		ab, _ := json.Marshal(a)
+		bb, _ := json.Marshal(b)
+		return strings.Compare(string(ab), string(bb))
+	})
+	if el.Restrictions != nil {
+		r := *el.Restrictions
+		r.DayOfWeek = slices.Clone(r.DayOfWeek)
+		slices.Sort(r.DayOfWeek)
+		out.Restrictions = &r
+	}
+	return out
+}
+
 // Components returns the tariff serialized for storage in price_components jsonb.
 func (t Tariff) Components() ([]byte, error) { return json.Marshal(t) }
+
+// FixLocation checks the connector's coordinates against the area we cover
+// and returns the connector to store, or ok=false to leave it out. Some feeds
+// fill a missing position with a placeholder — (0,0), (-1,-1), or (1,1) for a
+// German operator on Mobilithek — or put a Dutch site in Iowa; those land far
+// from anything and are better left out until the publisher fixes them. A
+// position that only fits once latitude and longitude are swapped (Swiss SFOE
+// rows) is swapped back.
+//
+// Mainland Europe and its islands fit one box (Canaries to the North Cape,
+// Azores to the Urals' foothills). The only overseas chargers we carry are
+// France's (Réunion, the Antilles, Guyane, ...), so a French source (country
+// "FR") or a French EVSE id may sit outside it.
+func (c Connector) FixLocation(country string) (Connector, bool) {
+	lat, lon := c.Lat, c.Lon
+	if math.IsNaN(lat) || math.IsNaN(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180 {
+		return c, false
+	}
+	if math.Abs(lat) <= 1.5 && math.Abs(lon) <= 1.5 { // placeholder near null island
+		return c, false
+	}
+	if inEurope(lat, lon) {
+		return c, true
+	}
+	if strings.EqualFold(country, "FR") || strings.HasPrefix(strings.ToUpper(c.EVSEUID), "FR") {
+		return c, true
+	}
+	if inEurope(lon, lat) {
+		c.Lat, c.Lon = lon, lat
+		return c, true
+	}
+	return c, false
+}
+
+func inEurope(lat, lon float64) bool { return lat >= 27 && lat <= 72 && lon >= -32 && lon <= 45 }
+
+// KeepPlausible returns conns with implausible locations fixed or left out
+// (see FixLocation), and how many it left out. It filters in place.
+func KeepPlausible(conns []Connector, country string) ([]Connector, int) {
+	kept := conns[:0]
+	for _, c := range conns {
+		if fixed, ok := c.FixLocation(country); ok {
+			kept = append(kept, fixed)
+		}
+	}
+	return kept, len(conns) - len(kept)
+}

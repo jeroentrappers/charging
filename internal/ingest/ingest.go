@@ -103,6 +103,31 @@ func (e *Engine) storeSigs(key string, m map[string]uint64) {
 
 func connKey(c model.Connector) string { return c.EVSEUID + "\x00" + c.ConnectorID }
 
+// dropImplausible removes connectors with placeholder or impossible
+// coordinates (see model.Connector.FixLocation), logging how many.
+func (e *Engine) dropImplausible(cpoID, country string, conns []model.Connector) []model.Connector {
+	kept, dropped := model.KeepPlausible(conns, country)
+	if dropped > 0 {
+		e.Log.Info("dropped connectors with implausible location", "cpo", cpoID, "dropped", dropped, "kept", len(kept))
+	}
+	return kept
+}
+
+// seedAvailabilitySigs rebuilds a source's availability signatures from the
+// stored statuses. On error it returns nil, which only costs a full rewrite.
+func (e *Engine) seedAvailabilitySigs(ctx context.Context, cpoID string) map[string]uint64 {
+	statuses, err := e.Store.ConnectorStatuses(ctx, cpoID)
+	if err != nil {
+		e.Log.Warn("seed availability cache", "cpo", cpoID, "err", err)
+		return nil
+	}
+	m := make(map[string]uint64, len(statuses))
+	for k, status := range statuses {
+		m[k.EVSEUID+"\x00"+k.ConnectorID] = availabilitySig(model.Connector{EVSEStatus: status})
+	}
+	return m
+}
+
 // availabilitySig hashes only what an availability pass persists: the status
 // (which also drives available_count). Identity changes are deliberately ignored
 // here — they're refreshed by the daily price pass — so we write a row only when
@@ -162,12 +187,23 @@ func (e *Engine) RunAvailability(ctx context.Context, src source.Source) error {
 	}
 	defer release()
 	return e.recordRun(ctx, src.CPO.ID, KindAvailability, func() (int, int, error) {
-		conns, err := feedFor(src).Availability(ctx)
+		conns, err := withFetchRetry(ctx, e, src.CPO.ID, KindAvailability, func() ([]model.Connector, error) {
+			return feedFor(src).Availability(ctx)
+		})
 		if err != nil {
 			return 0, 0, fmt.Errorf("availability %s: %w", src.CPO.ID, err)
 		}
+		conns = e.dropImplausible(src.CPO.ID, src.CPO.Country, conns)
 		cacheKey := src.CPO.ID + "/" + KindAvailability
 		prev := e.prevSigs(cacheKey)
+		if prev == nil {
+			// First pass since start: the cache is empty, so without this every
+			// connector counts as changed and is rewritten — 226k single-row
+			// commits for DOT-NL, an hour and a half after each restart. What an
+			// availability pass writes is exactly the stored status, so the
+			// stored status is the previous signature.
+			prev = e.seedAvailabilitySigs(ctx, src.CPO.ID)
+		}
 		next := make(map[string]uint64, len(conns))
 		changed := 0
 		for _, conn := range conns {
@@ -200,10 +236,21 @@ func (e *Engine) RunPrices(ctx context.Context, src source.Source) error {
 	}
 	defer release()
 	return e.recordRun(ctx, src.CPO.ID, KindPrice, func() (int, int, error) {
-		conns, tariffs, err := feedFor(src).Full(ctx)
+		type full struct {
+			conns   []model.Connector
+			tariffs map[string]model.Tariff
+		}
+		f, err := withFetchRetry(ctx, e, src.CPO.ID, KindPrice, func() (full, error) {
+			c, t, err := feedFor(src).Full(ctx)
+			return full{c, t}, err
+		})
+		conns, tariffs := f.conns, f.tariffs
 		if err != nil {
 			return 0, 0, fmt.Errorf("full pass %s: %w", src.CPO.ID, err)
 		}
+		// Dropped before the loop, so reconcileRetired sees them as absent and
+		// retires any we stored before this check existed.
+		conns = e.dropImplausible(src.CPO.ID, src.CPO.Country, conns)
 		cacheKey := src.CPO.ID + "/" + KindPrice
 		// A complete list of a source's chargers is also a complete list of its
 		// prices, so a charger this pass listed WITHOUT a usable tariff has no
@@ -335,7 +382,12 @@ func (e *Engine) recordRun(ctx context.Context, cpoID, kind string, fn func() (r
 		return fmt.Errorf("start run %s/%s: %w", cpoID, kind, startErr)
 	}
 	rowsSeen, changes, err := fn()
-	if ferr := e.Store.FinishRun(ctx, runID, rowsSeen, changes, err); ferr != nil {
+	// Record the end even when the pass was cancelled by a shutdown: with the
+	// pass's own (cancelled) context the row was left unfinished forever and
+	// looked like a pass still running.
+	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if ferr := e.Store.FinishRun(fctx, runID, rowsSeen, changes, err); ferr != nil {
 		e.Log.Error("finish run", "cpo", cpoID, "kind", kind, "err", ferr)
 	}
 	dur := time.Since(start)
@@ -353,6 +405,7 @@ func (e *Engine) recordRun(ctx context.Context, cpoID, kind string, fn func() (r
 func (e *Engine) IngestOCPI(ctx context.Context, conns []model.Connector, tariffs map[string]model.Tariff) (int, error) {
 	changes := 0
 	pricedSeen := map[string][]string{} // cpo_id -> evse_uids re-observed with a price
+	conns, _ = model.KeepPlausible(conns, "")
 	for _, conn := range conns {
 		id, err := e.upsertConnector(ctx, conn)
 		if err != nil {

@@ -176,11 +176,13 @@ func Seeds() []store.CPO {
 			// the address as labelled free-text lines ("Dirección: …").
 			ID:          "es-dgt",
 			Name:        "DGT · Puntos de recarga (ES)",
-			OCPIBaseURL: "https://infocar.dgt.es/datex2/v3/miterd/EnergyInfrastructureTablePublication/electrolineras.xml",
+			// Moved from infocar.dgt.es to the NAP host in 2026-10 (same path; the
+			// old host has answered 502 since 2026-10-21).
+			OCPIBaseURL: "https://nap.dgt.es/datex2/v3/miterd/EnergyInfrastructureTablePublication/electrolineras.xml",
 			SourceType:  "datex",
 			Country:     "ES",
-			PollCron:    "0 4 * * *", // daily, matching the publisher's 24h cadence
-			StatusCron:  "0 4 * * *", // no live status in this publication
+			PollCron:    "0 4 * * *",  // daily, matching the publisher's 24h cadence
+			StatusCron:  "30 4 * * *", // no live status in this publication; offset so the two passes don't fetch the 85 MB file at once
 			Enabled:     true,        // open data, no key required
 		},
 		{
@@ -288,8 +290,11 @@ func Seeds() []store.CPO {
 			SourceType:  "datex",
 			Country:     "BE",
 			PollCron:    "0 5 * * *",
-			StatusCron:  "0 5 * * *", // no live status; daily refresh is plenty
-			Enabled:     true,        // open data, no key required
+			// No live status; daily refresh is plenty. Offset from the price pass:
+			// both fetch the same file, and transportdata.be answered the second
+			// of two simultaneous requests with 429.
+			StatusCron: "30 5 * * *",
+			Enabled:    true, // open data, no key required
 		},
 		{
 			// 🇧🇪 Eco-Movement — the Belgian NAP's AFIR publication (nap-be.eco-movement.com).

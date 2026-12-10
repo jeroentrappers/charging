@@ -28,10 +28,13 @@ func New(ctx context.Context, dsn string) (*Store, error) {
 // every new connection instead of from the DSN, so a rotation lands without a
 // restart (see credentials.go). An empty credFile keeps the DSN's own
 // credentials, which is what local runs and the one-shot migrator want.
-func NewWithCredentials(ctx context.Context, dsn, credFile string) (*Store, error) {
+func NewWithCredentials(ctx context.Context, dsn, credFile string, opts ...Option) (*Store, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		return nil, err
+	}
+	for _, o := range opts {
+		o(cfg)
 	}
 	if credFile != "" {
 		creds, err := newCredentials(credFile)
@@ -52,6 +55,14 @@ func NewWithCredentials(ctx context.Context, dsn, credFile string) (*Store, erro
 		return nil, err
 	}
 	return &Store{Pool: pool}, nil
+}
+
+// Option adjusts the pool configuration before the pool is created.
+type Option func(*pgxpool.Config)
+
+// WithRuntimeParam sets a Postgres session parameter on every connection.
+func WithRuntimeParam(name, value string) Option {
+	return func(c *pgxpool.Config) { c.ConnConfig.RuntimeParams[name] = value }
 }
 
 func (s *Store) Close() { s.Pool.Close() }
@@ -230,6 +241,32 @@ func (s *Store) UpsertCharger(ctx context.Context, c model.Connector) (int64, er
 		c.CPOID, c.EVSEUID, c.ConnectorID, c.Lon, c.Lat,
 		c.PowerKW, model.NormalizePlug(c.PlugType), c.CurrentType, c.Name, c.Address, c.PostalCode, c.City, model.IsPrivateName(c.Name)).Scan(&id)
 	return id, err
+}
+
+// ConnectorKey identifies a connector within one source.
+type ConnectorKey struct{ EVSEUID, ConnectorID string }
+
+// ConnectorStatuses returns the stored status of every active connector of one
+// source, keyed by (evse_uid, connector_id).
+func (s *Store) ConnectorStatuses(ctx context.Context, cpoID string) (map[ConnectorKey]string, error) {
+	rows, err := s.Pool.Query(ctx, `
+		SELECT c.evse_uid, c.connector_id, st.status
+		FROM charger c JOIN charger_status st ON st.charger_id = c.id
+		WHERE c.cpo_id = $1 AND NOT c.retired`, cpoID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[ConnectorKey]string{}
+	for rows.Next() {
+		var k ConnectorKey
+		var status string
+		if err := rows.Scan(&k.EVSEUID, &k.ConnectorID, &status); err != nil {
+			return nil, err
+		}
+		out[k] = status
+	}
+	return out, rows.Err()
 }
 
 // EVSEConnector is a charger row needed to apply a status/price update keyed by
@@ -618,22 +655,37 @@ func (s *Store) CheapestNearby(ctx context.Context, q NearbyQuery) ([]NearbyChar
 		       tv.price_components, c.private,
 		       COALESCE(tv.source_last_updated, tv.observed_from), COALESCE(p.name,''), COALESCE(p.source_type,''),
 			       COALESCE(c.evse_uid,'')
-		FROM charger c
+		FROM cand c
 		LEFT JOIN charger_status st ON st.charger_id = c.id
 		LEFT JOIN tariff_version tv ON tv.charger_id = c.id AND tv.observed_to IS NULL
 		LEFT JOIN cpo p ON p.id = c.cpo_id
-		WHERE NOT c.retired
-		  AND ST_DWithin(c.geom, ST_SetSRID(ST_MakePoint($2,$1),4326)::geography, $3)
-		  AND ($4 = 0 OR COALESCE(c.power_kw,0) >= $4)
-		  AND ($5 = '' OR upper(replace(c.plug_type,'_','')) = upper(replace($5,'_','')))
-		  AND (NOT $6 OR (COALESCE(st.available_count,0) > 0 AND %s))
-		  AND ($9 OR NOT c.private)
+		WHERE (NOT $6 OR (COALESCE(st.available_count,0) > 0 AND %s))
 		  AND ($10 OR NOT (%s))
 		ORDER BY dist ASC
 		LIMIT $7`, freshExpr, freshExpr, supersededByRicherSource)
+	// Narrow to the nearest chargers on the charger table alone before joining
+	// status and tariff: a 50 km search in the Randstad matched 82k chargers and
+	// joined every one of them only to keep the nearest 3000. Twice the limit
+	// leaves room for the duplicates the outer filter drops. "Available only" can
+	// drop far more than that, so it keeps the whole radius (LIMIT NULL = all).
+	query = `
+		WITH cand AS MATERIALIZED (
+			SELECT * FROM charger c
+			WHERE NOT c.retired
+			  AND ST_DWithin(c.geom, ST_SetSRID(ST_MakePoint($2,$1),4326)::geography, $3)
+			  AND ($4 = 0 OR COALESCE(c.power_kw,0) >= $4)
+			  AND ($5 = '' OR upper(replace(c.plug_type,'_','')) = upper(replace($5,'_','')))
+			  AND ($9 OR NOT c.private)
+			ORDER BY c.geom <-> ST_SetSRID(ST_MakePoint($2,$1),4326)::geography
+			LIMIT $11)` + query
+	var candidates *int
+	if !q.OnlyAvail {
+		n := 2 * q.Limit
+		candidates = &n
+	}
 
 	rows, err := s.Pool.Query(ctx, query,
-		q.Lat, q.Lon, q.RadiusM, q.MinPowerKW, q.PlugType, q.OnlyAvail, q.Limit, staleSecs, q.IncludePrivate, q.IncludeDuplicates)
+		q.Lat, q.Lon, q.RadiusM, q.MinPowerKW, q.PlugType, q.OnlyAvail, q.Limit, staleSecs, q.IncludePrivate, q.IncludeDuplicates, candidates)
 	if err != nil {
 		return nil, err
 	}

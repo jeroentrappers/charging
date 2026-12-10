@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"time"
+
+	"github.com/appmire/charging/internal/store"
 )
 
 // statusJSON serves per-source operational health as JSON: enabled/mode,
@@ -14,11 +17,16 @@ import (
 // Presentation (relative ages, freshness colouring, priced %, poll/push/off
 // mode) is intentionally left to the client — this stays raw data.
 func (s *server) statusJSON(w http.ResponseWriter, r *http.Request) {
-	hs, err := s.st.SourceHealthAll(r.Context())
+	// The aggregate scans every charger (~2 s at 1.2M); a minute-old answer is
+	// as good for a page whose freshest field is minutes-scale anyway.
+	v, err := s.stats.get(r.Context(), "status", time.Minute, func(ctx context.Context) (any, error) {
+		return s.st.SourceHealthAll(ctx)
+	})
 	if err != nil {
 		http.Error(w, "cannot load source health", http.StatusServiceUnavailable)
 		return
 	}
+	hs := v.([]store.SourceHealth)
 	out := statusResponse{
 		Generated: time.Now().UTC(),
 		Sources:   make([]statusSource, 0, len(hs)),

@@ -24,18 +24,38 @@ import (
 
 func main() {
 	once := flag.Bool("once", false, "run a single ingestion pass and exit")
+	rehash := flag.Bool("rehash-tariffs", false, "recompute every tariff_version hash, merge the duplicates the old hash split apart, and exit (stop the scheduler first)")
+	dryRun := flag.Bool("dry-run", false, "with -rehash-tariffs: report what would change without writing")
 	flag.Parse()
 
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	cfg := config.Load()
 	ctx := context.Background()
 
-	st, err := store.NewWithCredentials(ctx, cfg.DatabaseURL, cfg.DBCredentialsFile)
+	// Ingest writes one row per changed connector, each its own commit, so a big
+	// pass spent most of its time waiting for the WAL flush of every commit.
+	// Everything it writes is re-derived from the next poll, so losing the last
+	// fraction of a second of commits in a database crash costs nothing; the API
+	// keeps synchronous commits for the user reports it stores.
+	st, err := store.NewWithCredentials(ctx, cfg.DatabaseURL, cfg.DBCredentialsFile,
+		store.WithRuntimeParam("synchronous_commit", "off"))
 	if err != nil {
 		log.Error("connect db", "err", err)
 		os.Exit(1)
 	}
 	defer st.Close()
+
+	if *rehash {
+		stats, err := st.RehashTariffs(ctx, 2000, *dryRun, func(s store.RehashStats) {
+			log.Info("rehash progress", "chargers", s.Chargers, "versions", s.Versions, "rehashed", s.Rehashed, "merged", s.Merged, "legacy_mismatch", s.LegacyMismatch)
+		})
+		log.Info("rehash done", "dry_run", *dryRun, "chargers", stats.Chargers, "versions", stats.Versions,
+			"rehashed", stats.Rehashed, "merged", stats.Merged, "legacy_mismatch", stats.LegacyMismatch, "err", err)
+		if err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 
 	// Register the known sources without clobbering operator changes.
 	for _, c := range source.Seeds() {
