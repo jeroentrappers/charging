@@ -88,6 +88,7 @@ func TestRehashTariffs_DB(t *testing.T) {
 	if err := s.SeedCPO(ctx, CPO{ID: "rehash-test", Name: "Rehash test", OCPIBaseURL: "https://example.invalid", SourceType: "ocpi"}); err != nil {
 		t.Fatal(err)
 	}
+	resetCPO(t, s, "rehash-test")
 	id, err := s.UpsertCharger(ctx, model.Connector{CPOID: "rehash-test", EVSEUID: "BE*TST*E1", ConnectorID: "1", Lat: 51.05, Lon: 3.72})
 	if err != nil {
 		t.Fatal(err)
