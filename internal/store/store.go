@@ -334,6 +334,16 @@ func (s *Store) UpsertStatus(ctx context.Context, chargerID int64, status string
 	return err
 }
 
+// EnsureStatus gives a charger an empty status row if it has none, and leaves
+// an existing status (and its updated_at) alone.
+func (s *Store) EnsureStatus(ctx context.Context, chargerID int64) error {
+	_, err := s.Pool.Exec(ctx, `
+		INSERT INTO charger_status (charger_id, status, available_count, updated_at)
+		VALUES ($1, '', 0, now())
+		ON CONFLICT (charger_id) DO NOTHING`, chargerID)
+	return err
+}
+
 // RefreshTarget is a charger the Monta crawl should refresh next.
 type RefreshTarget struct {
 	ID          int64

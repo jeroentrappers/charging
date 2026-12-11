@@ -441,6 +441,17 @@ func (e *Engine) upsertConnector(ctx context.Context, conn model.Connector) (int
 	if err != nil {
 		return 0, fmt.Errorf("upsert charger: %w", err)
 	}
+	if conn.EVSEStatus == "" {
+		// The feed carries no status for this connector (a location-only pass,
+		// or a static table whose status comes from elsewhere — Monta's crawl,
+		// a Mobilithek push). Keep what we have: overwriting it with "" wiped
+		// the crawl's statuses every day. A kept status still ages out through
+		// its updated_at, which this does not touch.
+		if err := e.Store.EnsureStatus(ctx, id); err != nil {
+			return 0, fmt.Errorf("ensure status: %w", err)
+		}
+		return id, nil
+	}
 	avail := 0
 	if conn.Available() {
 		avail = 1
