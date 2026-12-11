@@ -23,7 +23,10 @@ import (
 func (e *Engine) RunMontaCrawl(ctx context.Context, src source.Source) {
 	id, secret, _ := strings.Cut(src.Token, ":")
 	client := monta.New(id, secret)
-	client.SetLimit(9*time.Second, 60) // ~66 calls / 10 min; leaves headroom
+	// ~66 calls / 10 min; leaves headroom. A small burst: the budget is shared
+	// with the live lookups and survives our restarts, so a fresh process that
+	// fired 60 calls at once ran straight into 429s.
+	client.SetLimit(9*time.Second, 3)
 
 	e.Log.Info("monta crawl started", "cpo", src.CPO.ID)
 	for {
@@ -51,6 +54,14 @@ func (e *Engine) RunMontaCrawl(ctx context.Context, src source.Source) {
 			}
 			statusable++
 			status, tar, serr := client.Status(ctx, t.EVSEUID) // rate-limited
+			if errors.Is(serr, monta.ErrRateLimited) {
+				// Budget spent: keep the status we have and pause the crawl.
+				e.Log.Warn("monta crawl: rate limited, pausing", "cpo", src.CPO.ID)
+				if !sleepCtx(ctx, 2*time.Minute) {
+					return
+				}
+				break
+			}
 			if serr != nil {
 				if errors.Is(serr, monta.ErrNoStatus) {
 					noStatus++

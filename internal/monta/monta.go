@@ -270,6 +270,10 @@ func IsMonta(evseID string) bool { return strings.Contains(evseID, "*MON*") }
 // failure worth a warning per call.
 var ErrNoStatus = errors.New("no status published")
 
+// ErrRateLimited is returned by Status on HTTP 429: the shared 100-calls-per-
+// 10-minutes budget is spent. It says nothing about the EVSE itself.
+var ErrRateLimited = errors.New("rate limited (http 429)")
+
 // Status returns the live availability (as an OCPI-ish status) and, if present,
 // the ad-hoc tariff for one EVSE. It is rate-limited.
 func (c *Client) Status(ctx context.Context, evseID string) (status string, tariff *model.Tariff, err error) {
@@ -282,6 +286,9 @@ func (c *Client) Status(ctx context.Context, evseID string) (status string, tari
 	}
 	if code == http.StatusNotFound {
 		return "", nil, fmt.Errorf("monta status %s: %w", evseID, ErrNoStatus)
+	}
+	if code == http.StatusTooManyRequests {
+		return "", nil, fmt.Errorf("monta status %s: %w", evseID, ErrRateLimited)
 	}
 	if code != http.StatusOK {
 		return "", nil, fmt.Errorf("monta status %s http %d", evseID, code)
