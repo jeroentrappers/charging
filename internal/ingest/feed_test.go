@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestDatexURL(t *testing.T) {
@@ -141,5 +142,69 @@ func TestAFIRPairFeed(t *testing.T) {
 	}
 	if got := tableHits.Load(); got != 1 {
 		t.Errorf("table endpoint hit %d times, want 1 (cached)", got)
+	}
+}
+
+// TestAFIRStaticRefreshInBackground: once the cached table passes its TTL, a
+// pass is served from the old table at once while one background fetch
+// replaces it; a slow or failing table endpoint never holds up the status pass.
+func TestAFIRStaticRefreshInBackground(t *testing.T) {
+	var tableHits atomic.Int32
+	release := make(chan struct{})
+	mux := http.NewServeMux()
+	mux.HandleFunc("/table", func(w http.ResponseWriter, r *http.Request) {
+		if tableHits.Add(1) > 1 {
+			<-release // the refresh: slow publisher
+		}
+		w.Write([]byte(afirPairTableXML))
+	})
+	mux.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(afirPairStatusXML))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	f := newAFIRPairFeed("bg-refresh", srv.URL+"/table|"+srv.URL+"/status", "")
+
+	if _, err := f.Availability(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// Age the cached table past the TTL (but within the max age).
+	afirStaticMu.Lock()
+	e := afirStaticCache[f.staticURL]
+	e.fetched = time.Now().Add(-afirStaticTTL - time.Minute)
+	afirStaticCache[f.staticURL] = e
+	afirStaticMu.Unlock()
+
+	done := make(chan error, 1)
+	go func() { _, err := f.Availability(context.Background()); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("pass waited for the table refresh")
+	}
+	// A second stale pass while the refresh is running does not start another.
+	if _, err := f.Availability(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		afirStaticMu.Lock()
+		fresh := time.Since(afirStaticCache[f.staticURL].fetched) < time.Minute
+		running := afirStaticRefreshing[f.staticURL]
+		afirStaticMu.Unlock()
+		if fresh && !running {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("background refresh did not replace the table")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := tableHits.Load(); got != 2 {
+		t.Errorf("table fetched %d times, want 2 (initial + one refresh)", got)
 	}
 }

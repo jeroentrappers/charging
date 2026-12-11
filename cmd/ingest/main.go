@@ -29,6 +29,7 @@ func main() {
 	flag.Parse()
 
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	slog.SetDefault(log) // background helpers (AFIR table refresh) log through slog directly
 	cfg := config.Load()
 	ctx := context.Background()
 

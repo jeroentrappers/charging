@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -192,11 +193,15 @@ func (f afirPairFeed) Full(ctx context.Context) ([]model.Connector, map[string]m
 // feed for every availability pass — without this, each 5-minute status poll
 // would re-download a multi-MB table that hasn't changed.
 var (
-	afirStaticMu    sync.Mutex
-	afirStaticCache = map[string]afirStaticEntry{}
+	afirStaticMu         sync.Mutex
+	afirStaticCache      = map[string]afirStaticEntry{}
+	afirStaticRefreshing = map[string]bool{}
 )
 
-const afirStaticTTL = time.Hour
+const (
+	afirStaticTTL    = time.Hour     // refresh in the background after this
+	afirStaticMaxAge = 6 * time.Hour // never serve a table older than this
+)
 
 type afirStaticEntry struct {
 	fetched time.Time
@@ -248,25 +253,30 @@ func (f afirPairFeed) load(ctx context.Context) ([]model.Connector, map[string]m
 	return kept, tariffs, nil
 }
 
-// static returns a fresh copy of the parsed table, from cache when younger than
-// afirStaticTTL. Copies protect the cached slice/map from the status overlay.
+// static returns a fresh copy of the parsed table. A table younger than
+// afirStaticTTL is used as is. An older one is still used, while one background
+// fetch replaces it: Mobi.E takes 1-3 minutes to generate its 185 MB table (and
+// sometimes answers 500), and fetching it inline stalled the 15-minute status
+// pass behind it. Only a table older than afirStaticMaxAge, or none at all, is
+// fetched inline. Copies protect the cached slice/map from the status overlay.
 func (f afirPairFeed) static(ctx context.Context) ([]model.Connector, map[string]model.Tariff, error) {
 	afirStaticMu.Lock()
 	e, ok := afirStaticCache[f.staticURL]
+	age := time.Since(e.fetched)
+	refresh := ok && age > afirStaticTTL && age <= afirStaticMaxAge && !afirStaticRefreshing[f.staticURL]
+	if refresh {
+		afirStaticRefreshing[f.staticURL] = true
+	}
 	afirStaticMu.Unlock()
-	if !ok || time.Since(e.fetched) > afirStaticTTL {
-		staticXML, err := fetchBearerXML(ctx, f.staticURL, f.token)
+	switch {
+	case refresh:
+		go f.refreshStatic(context.WithoutCancel(ctx))
+	case !ok || age > afirStaticMaxAge:
+		fresh, err := f.fetchStatic(ctx)
 		if err != nil {
-			return nil, nil, fmt.Errorf("afir static %s: %w", f.cpoID, err)
+			return nil, nil, err
 		}
-		conns, tariffs, err := datex.ParseAFIRStatic(f.cpoID, staticXML)
-		if err != nil {
-			return nil, nil, fmt.Errorf("parse afir static: %w", err)
-		}
-		e = afirStaticEntry{fetched: time.Now(), conns: conns, tariffs: tariffs}
-		afirStaticMu.Lock()
-		afirStaticCache[f.staticURL] = e
-		afirStaticMu.Unlock()
+		e = fresh
 	}
 	conns := append([]model.Connector(nil), e.conns...)
 	tariffs := make(map[string]model.Tariff, len(e.tariffs))
@@ -274,6 +284,38 @@ func (f afirPairFeed) static(ctx context.Context) ([]model.Connector, map[string
 		tariffs[k] = v
 	}
 	return conns, tariffs, nil
+}
+
+// refreshStatic replaces the cached table in the background. On failure the
+// old table stays in use and the next pass tries again.
+func (f afirPairFeed) refreshStatic(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	defer func() {
+		afirStaticMu.Lock()
+		delete(afirStaticRefreshing, f.staticURL)
+		afirStaticMu.Unlock()
+	}()
+	if _, err := f.fetchStatic(ctx); err != nil {
+		slog.Warn("afir static refresh failed, keeping the cached table", "cpo", f.cpoID, "err", err)
+	}
+}
+
+// fetchStatic downloads and parses the table and caches it.
+func (f afirPairFeed) fetchStatic(ctx context.Context) (afirStaticEntry, error) {
+	staticXML, err := fetchBearerXML(ctx, f.staticURL, f.token)
+	if err != nil {
+		return afirStaticEntry{}, fmt.Errorf("afir static %s: %w", f.cpoID, err)
+	}
+	conns, tariffs, err := datex.ParseAFIRStatic(f.cpoID, staticXML)
+	if err != nil {
+		return afirStaticEntry{}, fmt.Errorf("parse afir static: %w", err)
+	}
+	e := afirStaticEntry{fetched: time.Now(), conns: conns, tariffs: tariffs}
+	afirStaticMu.Lock()
+	afirStaticCache[f.staticURL] = e
+	afirStaticMu.Unlock()
+	return e, nil
 }
 
 // fetchBearerXML GETs a DATEX II feed with Bearer auth. Generous timeout: NAP

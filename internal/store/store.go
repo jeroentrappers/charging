@@ -350,7 +350,7 @@ func (s *Store) ChargersToRefresh(ctx context.Context, cpoID string, limit int) 
 		SELECT c.id, c.evse_uid, COALESCE(c.power_kw,0)::float8, COALESCE(c.current_type,'')
 		FROM charger c
 		LEFT JOIN charger_status st ON st.charger_id = c.id
-		WHERE c.cpo_id = $1 AND NOT c.private
+		WHERE c.cpo_id = $1 AND NOT c.private AND NOT c.retired
 		ORDER BY st.updated_at ASC NULLS FIRST
 		LIMIT $2`, cpoID, limit)
 	if err != nil {

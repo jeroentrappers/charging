@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -264,6 +265,11 @@ type statusResp struct {
 // available for these; roaming partners return 400).
 func IsMonta(evseID string) bool { return strings.Contains(evseID, "*MON*") }
 
+// ErrNoStatus is returned by Status when Monta lists an EVSE but serves no
+// status for it (HTTP 404) — a normal, persistent state for some EVSEs, not a
+// failure worth a warning per call.
+var ErrNoStatus = errors.New("no status published")
+
 // Status returns the live availability (as an OCPI-ish status) and, if present,
 // the ad-hoc tariff for one EVSE. It is rate-limited.
 func (c *Client) Status(ctx context.Context, evseID string) (status string, tariff *model.Tariff, err error) {
@@ -273,6 +279,9 @@ func (c *Client) Status(ctx context.Context, evseID string) (status string, tari
 	raw, code, err := c.get(ctx, "/api/v1/afir/charge-points/"+url.PathEscape(evseID)+"/status")
 	if err != nil {
 		return "", nil, err
+	}
+	if code == http.StatusNotFound {
+		return "", nil, fmt.Errorf("monta status %s: %w", evseID, ErrNoStatus)
 	}
 	if code != http.StatusOK {
 		return "", nil, fmt.Errorf("monta status %s http %d", evseID, code)

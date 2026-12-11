@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -37,7 +38,7 @@ func (e *Engine) RunMontaCrawl(ctx context.Context, src source.Source) {
 			}
 			continue
 		}
-		statusable := 0
+		statusable, noStatus := 0, 0
 		for _, t := range targets {
 			if ctx.Err() != nil {
 				return
@@ -51,7 +52,11 @@ func (e *Engine) RunMontaCrawl(ctx context.Context, src source.Source) {
 			statusable++
 			status, tar, serr := client.Status(ctx, t.EVSEUID) // rate-limited
 			if serr != nil {
-				e.Log.Warn("monta crawl: status", "evse", t.EVSEUID, "err", serr)
+				if errors.Is(serr, monta.ErrNoStatus) {
+					noStatus++
+				} else {
+					e.Log.Warn("monta crawl: status", "evse", t.EVSEUID, "err", serr)
+				}
 				_ = e.Store.UpsertStatus(ctx, t.ID, "UNKNOWN", 0)
 				continue
 			}
@@ -73,6 +78,9 @@ func (e *Engine) RunMontaCrawl(ctx context.Context, src source.Source) {
 					e.Log.Error("monta crawl: confirm tariff", "evse", t.EVSEUID, "err", cerr)
 				}
 			}
+		}
+		if noStatus > 0 {
+			e.Log.Debug("monta crawl: EVSEs without a published status", "cpo", src.CPO.ID, "count", noStatus, "batch", statusable)
 		}
 		if statusable == 0 {
 			// Nothing to price yet (locations not ingested, or all non-Monta) —

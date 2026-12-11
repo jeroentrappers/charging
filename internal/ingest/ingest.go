@@ -330,10 +330,13 @@ func (e *Engine) RunPrices(ctx context.Context, src source.Source) error {
 
 // fullSnapshotSource reports whether a source type delivers a COMPLETE list of
 // its chargers on every full pass — the precondition for pruning absent ones.
-// Push/delta (mobilithek) and crawl (monta) feeds do not, so they are excluded.
+// Push/delta (mobilithek) feeds do not, so they are excluded. Monta's price pass
+// pages through the whole AFIR charge-point list for its country, so it is a
+// full snapshot even though its status crawl is not; without pruning, the EVSEs
+// Monta renumbered in 2026-07 stayed live next to their new ids.
 func fullSnapshotSource(t string) bool {
 	switch t {
-	case "ocpi", "ocpi_file", "ocpi_file_gz", "datex", "datex_afir", "bnetza", "irve", "oicp", "fintraffic", "eipa", "econtrol", "ecomovement":
+	case "ocpi", "ocpi_file", "ocpi_file_gz", "datex", "datex_afir", "bnetza", "irve", "oicp", "fintraffic", "eipa", "econtrol", "ecomovement", "monta":
 		return true
 	default:
 		return false
