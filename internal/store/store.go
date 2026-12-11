@@ -280,11 +280,12 @@ type EVSEConnector struct {
 
 // ChargersForEVSE returns the connectors of one EVSE/refill-point, so a pushed
 // status (which references the refill point, not individual connectors) can be
-// applied to all of them.
+// applied to all of them. Retired chargers are left out: a push that still
+// mentions one must not give it a status or reopen its price.
 func (s *Store) ChargersForEVSE(ctx context.Context, cpoID, evseUID string) ([]EVSEConnector, error) {
 	rows, err := s.Pool.Query(ctx,
 		`SELECT id, COALESCE(connector_id,''), COALESCE(power_kw,0)::float8, COALESCE(current_type,'')
-		 FROM charger WHERE cpo_id=$1 AND evse_uid=$2`, cpoID, evseUID)
+		 FROM charger WHERE cpo_id=$1 AND evse_uid=$2 AND NOT retired`, cpoID, evseUID)
 	if err != nil {
 		return nil, err
 	}
@@ -308,7 +309,7 @@ func (s *Store) ChargersForEVSE(ctx context.Context, cpoID, evseUID string) ([]E
 func (s *Store) ChargersForEVSEAny(ctx context.Context, evseUID string) ([]EVSEConnector, error) {
 	rows, err := s.Pool.Query(ctx,
 		`SELECT id, COALESCE(connector_id,''), COALESCE(power_kw,0)::float8, COALESCE(current_type,'')
-		 FROM charger WHERE evse_uid=$1`, evseUID)
+		 FROM charger WHERE evse_uid=$1 AND NOT retired`, evseUID)
 	if err != nil {
 		return nil, err
 	}

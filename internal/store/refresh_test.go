@@ -86,3 +86,29 @@ func resetCPO(t *testing.T, s *Store, cpoID string) {
 		}
 	}
 }
+
+// TestEVSELookupsSkipRetired: a push naming a retired charger finds nothing.
+func TestEVSELookupsSkipRetired(t *testing.T) {
+	ctx := t.Context()
+	s, err := New(ctx, testdb.DSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.SeedCPO(ctx, CPO{ID: "push-retired", Name: "Push retired", OCPIBaseURL: "https://example.invalid", SourceType: "mobilithek"}); err != nil {
+		t.Fatal(err)
+	}
+	resetCPO(t, s, "push-retired")
+	if _, err := s.UpsertCharger(ctx, model.Connector{CPOID: "push-retired", EVSEUID: "DE*UFC*E1", ConnectorID: "1", Lat: 51.05, Lon: 3.72}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Pool.Exec(ctx, `UPDATE charger SET retired = true, retired_at = now() WHERE cpo_id = 'push-retired'`); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.ChargersForEVSE(ctx, "push-retired", "DE*UFC*E1"); err != nil || len(got) != 0 {
+		t.Fatalf("ChargersForEVSE = %v, %v; want none", got, err)
+	}
+	if got, err := s.ChargersForEVSEAny(ctx, "DE*UFC*E1"); err != nil || len(got) != 0 {
+		t.Fatalf("ChargersForEVSEAny = %v, %v; want none", got, err)
+	}
+}
