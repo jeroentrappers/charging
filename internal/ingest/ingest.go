@@ -352,14 +352,21 @@ func (e *Engine) reconcileRetired(ctx context.Context, src source.Source, conns 
 	if !fullSnapshotSource(src.CPO.SourceType) {
 		return
 	}
-	active, err := e.Store.CountActiveChargers(ctx, src.CPO.ID)
+	e.retireAbsent(ctx, src.CPO.ID, conns)
+}
+
+// retireAbsent retires the source's chargers missing from conns, a complete
+// listing of what it publishes, and revives returning ones. A feed that is
+// empty or under half of what we hold is taken as truncated and skipped.
+func (e *Engine) retireAbsent(ctx context.Context, cpoID string, conns []model.Connector) {
+	active, err := e.Store.CountActiveChargers(ctx, cpoID)
 	if err != nil {
-		e.Log.Error("retire: count active", "cpo", src.CPO.ID, "err", err)
+		e.Log.Error("retire: count active", "cpo", cpoID, "err", err)
 		return
 	}
 	if len(conns) == 0 || (active > 0 && len(conns)*2 < active) {
 		e.Log.Warn("retire: skipped, feed too small vs stored",
-			"cpo", src.CPO.ID, "feed", len(conns), "active", active)
+			"cpo", cpoID, "feed", len(conns), "active", active)
 		return
 	}
 	seenE := make([]string, len(conns))
@@ -367,13 +374,13 @@ func (e *Engine) reconcileRetired(ctx context.Context, src source.Source, conns 
 	for i, c := range conns {
 		seenE[i], seenC[i] = c.EVSEUID, c.ConnectorID
 	}
-	retired, revived, err := e.Store.RetireAbsentChargers(ctx, src.CPO.ID, seenE, seenC)
+	retired, revived, err := e.Store.RetireAbsentChargers(ctx, cpoID, seenE, seenC)
 	if err != nil {
-		e.Log.Error("retire: reconcile", "cpo", src.CPO.ID, "err", err)
+		e.Log.Error("retire: reconcile", "cpo", cpoID, "err", err)
 		return
 	}
 	if retired > 0 || revived > 0 {
-		e.Log.Info("retire: reconciled", "cpo", src.CPO.ID, "retired", retired, "revived", revived, "feed", len(conns))
+		e.Log.Info("retire: reconciled", "cpo", cpoID, "retired", retired, "revived", revived, "feed", len(conns))
 	}
 }
 

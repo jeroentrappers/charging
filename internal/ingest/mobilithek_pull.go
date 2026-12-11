@@ -9,6 +9,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+
+	"github.com/appmire/charging/internal/datex"
+	"github.com/appmire/charging/internal/model"
 )
 
 // defaultM2MBase is the Mobilithek M2M consumer-pull endpoint. The per-subscription
@@ -42,15 +45,39 @@ func (e *Engine) ReconcileMobilithekStatic(ctx context.Context, cpoID, staticID 
 		e.Log.Info("mobilithek static reconcile: no new data", "cpo", cpoID)
 		return nil
 	}
-	// Ingest in-process via the proven push path (sniffs JSON/XML, table → upsert
-	// connectors + tariffs, routes to the cpo by publicationCreator). Bypasses the
-	// push spool, so a large table doesn't compete with live status pushes there.
-	kind, n, err := e.IngestMobilithekPush(ctx, body)
+	kind, n, err := e.ingestStaticTable(ctx, cpoID, body)
 	if err != nil {
 		return fmt.Errorf("mobilithek ingest static %s: %w", cpoID, err)
 	}
 	e.Log.Info("mobilithek static reconcile", "cpo", cpoID, "kind", kind, "changes", n, "bytes", len(body))
 	return nil
+}
+
+// ingestStaticTable ingests a pulled static publication in-process via the push
+// path (table → upsert connectors + tariffs, routed to the cpo by
+// publicationCreator), bypassing the spool so a large table doesn't compete
+// with live status pushes there. Unlike a pushed table, which may be a delta, a
+// pulled table is the source's whole current listing: chargers missing from it
+// are retired, the same as for a full-snapshot pass.
+func (e *Engine) ingestStaticTable(ctx context.Context, cpoID string, body []byte) (kind string, n int, err error) {
+	doc, err := datex.ParseAFIR(body)
+	if err != nil || doc.Kind != "table" { // not a DATEX table: plain push path
+		return e.IngestMobilithekPush(ctx, body)
+	}
+	creator := mobilithekCPOID(doc.Creator)
+	defer e.mobLocks.lock(creator)()
+	e.seedAndHeartbeat(ctx, creator, doc.Operator, doc.Creator)
+	n = e.applyTable(ctx, creator, doc.Connectors, doc.Tariffs)
+	e.Log.Info("mobilithek push ingested", "cpo", creator, "kind", "table", "connectors", len(doc.Connectors), "tariff_changes", n)
+	if creator != cpoID {
+		// The subscription id points at another publisher's table; retiring
+		// against it would wipe the wrong source.
+		e.Log.Warn("mobilithek static reconcile: publisher mismatch, not retiring", "cpo", cpoID, "creator", creator)
+		return "table", n, nil
+	}
+	kept, _ := model.KeepPlausible(doc.Connectors, "")
+	e.retireAbsent(ctx, cpoID, kept)
+	return "table", n, nil
 }
 
 // fetchM2MGzipJSON GETs an M2M subscription. The response is always gzip JSON

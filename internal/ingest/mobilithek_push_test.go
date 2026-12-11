@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/appmire/charging/internal/datex"
+	"github.com/appmire/charging/internal/model"
 	"github.com/appmire/charging/internal/store"
 )
 
@@ -189,5 +190,50 @@ func TestMobilithekBatchCoalesces(t *testing.T) {
 	_, _ = e.IngestMobilithekBatch(ctx, [][]byte{[]byte(mobStatusPushAvailable), []byte(mobStatusPush)})
 	if got := readStatus(); got != "OUTOFORDER" {
 		t.Errorf("after [available, blocked] status=%q, want OUTOFORDER", got)
+	}
+}
+
+// TestStaticPullRetiresAbsent: a pulled static table is the publisher's whole
+// listing, so a charger missing from it is retired; a pushed table may be a
+// delta and retires nothing.
+func TestStaticPullRetiresAbsent(t *testing.T) {
+	ctx := context.Background()
+	st := setup(t)
+	e := NewEngine(st, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	if _, _, err := e.IngestMobilithekPush(ctx, []byte(mobTablePush)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertCharger(ctx, model.Connector{CPOID: "mob-gpjouleconnect", EVSEUID: "gone-1", ConnectorID: "1", Lat: 54.58, Lon: 8.99}); err != nil {
+		t.Fatal(err)
+	}
+	// A pushed table leaves the absent charger alone.
+	if _, _, err := e.IngestMobilithekPush(ctx, []byte(mobTablePush)); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.ChargersForEVSE(ctx, "mob-gpjouleconnect", "gone-1"); len(got) != 1 {
+		t.Fatalf("pushed table retired gone-1 (%d rows left)", len(got))
+	}
+	// The pulled table retires it and keeps the listed one.
+	if _, _, err := e.ingestStaticTable(ctx, "mob-gpjouleconnect", []byte(mobTablePush)); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.ChargersForEVSE(ctx, "mob-gpjouleconnect", "gone-1"); len(got) != 0 {
+		t.Errorf("gone-1 still active after pull")
+	}
+	if got, _ := st.ChargersForEVSE(ctx, "mob-gpjouleconnect", "cp-1"); len(got) != 1 {
+		t.Errorf("cp-1 retired by pull")
+	}
+	// A table pulled under another source's id retires nothing there.
+	if err := st.SeedCPO(ctx, store.CPO{ID: "mob-other", Name: "Other", OCPIBaseURL: "https://example.invalid", SourceType: "mobilithek"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertCharger(ctx, model.Connector{CPOID: "mob-other", EVSEUID: "x-1", ConnectorID: "1", Lat: 54.58, Lon: 8.99}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.ingestStaticTable(ctx, "mob-other", []byte(mobTablePush)); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.ChargersForEVSE(ctx, "mob-other", "x-1"); len(got) != 1 {
+		t.Errorf("mismatched pull retired mob-other's charger")
 	}
 }
