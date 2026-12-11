@@ -352,13 +352,14 @@ func (e *Engine) reconcileRetired(ctx context.Context, src source.Source, conns 
 	if !fullSnapshotSource(src.CPO.SourceType) {
 		return
 	}
-	e.retireAbsent(ctx, src.CPO.ID, conns)
+	e.retireAbsent(ctx, src.CPO.ID, conns, time.Time{})
 }
 
 // retireAbsent retires the source's chargers missing from conns, a complete
 // listing of what it publishes, and revives returning ones. A feed that is
 // empty or under half of what we hold is taken as truncated and skipped.
-func (e *Engine) retireAbsent(ctx context.Context, cpoID string, conns []model.Connector) {
+// Chargers seen at or after notSeenSince (zero: none) are spared.
+func (e *Engine) retireAbsent(ctx context.Context, cpoID string, conns []model.Connector, notSeenSince time.Time) {
 	active, err := e.Store.CountActiveChargers(ctx, cpoID)
 	if err != nil {
 		e.Log.Error("retire: count active", "cpo", cpoID, "err", err)
@@ -374,7 +375,7 @@ func (e *Engine) retireAbsent(ctx context.Context, cpoID string, conns []model.C
 	for i, c := range conns {
 		seenE[i], seenC[i] = c.EVSEUID, c.ConnectorID
 	}
-	retired, revived, err := e.Store.RetireAbsentChargers(ctx, cpoID, seenE, seenC)
+	retired, revived, err := e.Store.RetireAbsentChargersSince(ctx, cpoID, seenE, seenC, notSeenSince)
 	if err != nil {
 		e.Log.Error("retire: reconcile", "cpo", cpoID, "err", err)
 		return

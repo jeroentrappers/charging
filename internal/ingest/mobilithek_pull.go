@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"time"
 
 	"github.com/appmire/charging/internal/datex"
 	"github.com/appmire/charging/internal/model"
@@ -17,6 +18,10 @@ import (
 // defaultM2MBase is the Mobilithek M2M consumer-pull endpoint. The per-subscription
 // OpenAPI spec Mobilithek generates points here (NOT mobilithek.info:8443, which is
 // a different/legacy host that 400s). Override with MOBILITHEK_M2M_BASE.
+// pushGrace is how recently a charger must have been pushed to survive a pulled
+// table that doesn't list it.
+const pushGrace = 72 * time.Hour
+
 const defaultM2MBase = "https://m2m.mobilithek.info/mobilithek/api/v1.0/subscription"
 
 // ReconcileMobilithekStatic pulls one source's STATIC ("table") publication from
@@ -75,8 +80,10 @@ func (e *Engine) ingestStaticTable(ctx context.Context, cpoID string, body []byt
 		e.Log.Warn("mobilithek static reconcile: publisher mismatch, not retiring", "cpo", cpoID, "creator", creator)
 		return "table", n, nil
 	}
+	// A publisher's pushes can run ahead of its static table (a new charger is
+	// pushed days before the table lists it), so spare recently pushed ones.
 	kept, _ := model.KeepPlausible(doc.Connectors, "")
-	e.retireAbsent(ctx, cpoID, kept)
+	e.retireAbsent(ctx, cpoID, kept, time.Now().Add(-pushGrace))
 	return "table", n, nil
 }
 

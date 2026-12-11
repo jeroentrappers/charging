@@ -213,7 +213,17 @@ func TestStaticPullRetiresAbsent(t *testing.T) {
 	if got, _ := st.ChargersForEVSE(ctx, "mob-gpjouleconnect", "gone-1"); len(got) != 1 {
 		t.Fatalf("pushed table retired gone-1 (%d rows left)", len(got))
 	}
-	// The pulled table retires it and keeps the listed one.
+	// Recently pushed, it survives the pulled table (pushes can run ahead).
+	if _, _, err := e.ingestStaticTable(ctx, "mob-gpjouleconnect", []byte(mobTablePush)); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.ChargersForEVSE(ctx, "mob-gpjouleconnect", "gone-1"); len(got) != 1 {
+		t.Fatalf("recently pushed gone-1 retired by pull")
+	}
+	// Unseen for longer, the pulled table retires it and keeps the listed one.
+	if _, err := st.Pool.Exec(ctx, `UPDATE charger SET last_seen_at = now() - interval '4 days' WHERE evse_uid = 'gone-1'`); err != nil {
+		t.Fatal(err)
+	}
 	if _, _, err := e.ingestStaticTable(ctx, "mob-gpjouleconnect", []byte(mobTablePush)); err != nil {
 		t.Fatal(err)
 	}
@@ -222,6 +232,25 @@ func TestStaticPullRetiresAbsent(t *testing.T) {
 	}
 	if got, _ := st.ChargersForEVSE(ctx, "mob-gpjouleconnect", "cp-1"); len(got) != 1 {
 		t.Errorf("cp-1 retired by pull")
+	}
+	// A retired charger named in a pushed table is revived and priced again.
+	for _, q := range []string{
+		`UPDATE charger SET retired = true, retired_at = now() WHERE evse_uid = 'cp-1'`,
+		`UPDATE tariff_version SET observed_to = now() WHERE observed_to IS NULL AND charger_id IN (SELECT id FROM charger WHERE evse_uid = 'cp-1')`,
+	} {
+		if _, err := st.Pool.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := e.IngestMobilithekPush(ctx, []byte(mobTablePush)); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := st.ChargersForEVSE(ctx, "mob-gpjouleconnect", "cp-1")
+	if len(got) != 1 {
+		t.Fatalf("cp-1 not revived by a pushed table")
+	}
+	if _, found, err := st.CurrentTariffHash(ctx, got[0].ID); err != nil || !found {
+		t.Errorf("revived cp-1 has no open price (found=%v err=%v)", found, err)
 	}
 	// A table pulled under another source's id retires nothing there.
 	if err := st.SeedCPO(ctx, store.CPO{ID: "mob-other", Name: "Other", OCPIBaseURL: "https://example.invalid", SourceType: "mobilithek"}); err != nil {

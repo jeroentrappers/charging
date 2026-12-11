@@ -1,6 +1,9 @@
 package store
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // CountActiveChargers returns the number of non-retired chargers for a source.
 // Used as a safety denominator before pruning (so a truncated feed can't wipe a
@@ -21,6 +24,17 @@ func (s *Store) CountActiveChargers(ctx context.Context, cpoID string) (int, err
 // The seen set is materialized in a CTE so the anti-/semi-joins are hash joins
 // (not a per-row array scan), which stays fast at tens of thousands of rows.
 func (s *Store) RetireAbsentChargers(ctx context.Context, cpoID string, seenEVSE, seenConn []string) (retired, revived int, err error) {
+	return s.RetireAbsentChargersSince(ctx, cpoID, seenEVSE, seenConn, time.Time{})
+}
+
+// RetireAbsentChargersSince is RetireAbsentChargers that spares chargers seen
+// at or after notSeenSince (zero: spare none), e.g. pushed after the listing
+// it reconciles against was generated.
+func (s *Store) RetireAbsentChargersSince(ctx context.Context, cpoID string, seenEVSE, seenConn []string, notSeenSince time.Time) (retired, revived int, err error) {
+	var since *time.Time
+	if !notSeenSince.IsZero() {
+		since = &notSeenSince
+	}
 	// Retiring a charger also closes its open price: it is no longer published,
 	// and an open version kept counting in the current-price stats and in every
 	// later month of the price trend. A revived charger gets a new version on
@@ -31,6 +45,7 @@ func (s *Store) RetireAbsentChargers(ctx context.Context, cpoID string, seenEVSE
 		), gone AS (
 			UPDATE charger c SET retired = true, retired_at = now()
 			WHERE c.cpo_id = $1 AND NOT c.retired
+			  AND ($4::timestamptz IS NULL OR c.last_seen_at < $4)
 			  AND NOT EXISTS (
 				SELECT 1 FROM seen s
 				WHERE s.evse_uid = c.evse_uid AND s.connector_id = c.connector_id)
@@ -40,11 +55,18 @@ func (s *Store) RetireAbsentChargers(ctx context.Context, cpoID string, seenEVSE
 			FROM gone WHERE t.charger_id = gone.id AND t.observed_to IS NULL
 		)
 		SELECT count(*) FROM gone`,
-		cpoID, seenEVSE, seenConn).Scan(&retired)
+		cpoID, seenEVSE, seenConn, since).Scan(&retired)
 	if err != nil {
 		return 0, 0, err
 	}
 
+	revived, err = s.ReviveChargers(ctx, cpoID, seenEVSE, seenConn)
+	return retired, revived, err
+}
+
+// ReviveChargers un-retires the source's listed chargers (seenEVSE[i] /
+// seenConn[i] per connector) and returns how many came back.
+func (s *Store) ReviveChargers(ctx context.Context, cpoID string, seenEVSE, seenConn []string) (int, error) {
 	tag, err := s.Pool.Exec(ctx, `
 		WITH seen(evse_uid, connector_id) AS (
 			SELECT DISTINCT * FROM unnest($2::text[], $3::text[])
@@ -56,8 +78,7 @@ func (s *Store) RetireAbsentChargers(ctx context.Context, cpoID string, seenEVSE
 			WHERE s.evse_uid = c.evse_uid AND s.connector_id = c.connector_id)`,
 		cpoID, seenEVSE, seenConn)
 	if err != nil {
-		return retired, 0, err
+		return 0, err
 	}
-	revived = int(tag.RowsAffected())
-	return retired, revived, nil
+	return int(tag.RowsAffected()), nil
 }

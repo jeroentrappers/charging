@@ -183,6 +183,18 @@ func (e *Engine) seedAndHeartbeat(ctx context.Context, cpoID, operator string, c
 func (e *Engine) applyTable(ctx context.Context, cpoID string, conns []model.Connector, tariffs map[string]model.Tariff) (n int) {
 	var pricedSeen []string
 	conns = e.dropImplausible(cpoID, "", conns)
+	// A table names chargers its publisher still has, so a charger retired by
+	// an earlier pulled table comes back. This runs first so the tariff below
+	// reopens on an active charger.
+	seenE, seenC := make([]string, len(conns)), make([]string, len(conns))
+	for i, c := range conns {
+		seenE[i], seenC[i] = c.EVSEUID, c.ConnectorID
+	}
+	if revived, rerr := e.Store.ReviveChargers(ctx, cpoID, seenE, seenC); rerr != nil {
+		e.Log.Error("mobilithek revive", "cpo", cpoID, "err", rerr)
+	} else if revived > 0 {
+		e.Log.Info("mobilithek revived", "cpo", cpoID, "chargers", revived)
+	}
 	for _, conn := range conns {
 		conn.CPOID = cpoID
 		id, uerr := e.upsertConnector(ctx, conn)
