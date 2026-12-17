@@ -400,8 +400,7 @@ func priceComponents(prices []afirPrice) []model.PriceComponent {
 		case "priceperkwh":
 			comps = append(comps, model.PriceComponent{Type: "ENERGY", Price: p.Value})
 		case "priceperminute":
-			// DATEX is €/min; our TIME component is €/hour.
-			comps = append(comps, model.PriceComponent{Type: "TIME", Price: round1(p.Value * 60), AfterMinutes: graceThreshold(p.FromMinute, p.AddInfo...)})
+			comps = append(comps, model.PriceComponent{Type: "TIME", Price: round1(perMinuteToHourly(p.Value)), AfterMinutes: graceThreshold(p.FromMinute, p.AddInfo...)})
 		case "flatrate", "baseprice":
 			comps = append(comps, model.PriceComponent{Type: "FLAT", Price: p.Value})
 		case "free":
@@ -410,6 +409,22 @@ func priceComponents(prices []afirPrice) []model.PriceComponent {
 		}
 	}
 	return usableComponents(dedupeComponents(comps))
+}
+
+// maxPlausiblePerMinute is the highest €/min we believe a publisher means
+// literally. Real blocking fees run up to about €1/min.
+const maxPlausiblePerMinute = 3.0
+
+// perMinuteToHourly converts a pricePerMinute value to our TIME component's
+// €/hour. A value above maxPlausiblePerMinute is taken to be €/hour already:
+// since 2026-12-16 EnBW publishes its €0.24/min blocking fee as
+// pricePerMinute 14.40 (12.10 net), which literally read is €864/hour and made
+// every EnBW session look absurdly expensive.
+func perMinuteToHourly(v float64) float64 {
+	if v > maxPlausiblePerMinute {
+		return v
+	}
+	return v * 60
 }
 
 // graceThreshold returns the number of minutes after which a per-minute price

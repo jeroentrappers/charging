@@ -582,8 +582,7 @@ func jafirPriceComponents(prices []jafirEnergyPrice) []model.PriceComponent {
 		case "pricePerKWh":
 			out = append(out, model.PriceComponent{Type: "ENERGY", Price: v})
 		case "pricePerMinute":
-			// Our TIME component is €/hour.
-			out = append(out, model.PriceComponent{Type: "TIME", Price: jafirRound4(v * 60),
+			out = append(out, model.PriceComponent{Type: "TIME", Price: jafirRound4(perMinuteToHourly(v)),
 				AfterMinutes: graceThreshold(ep.TimeBasedApplicability.FromMinute, ep.AdditionalInformation.all()...)})
 		case "flatRate", "basePrice":
 			out = append(out, model.PriceComponent{Type: "FLAT", Price: v})
