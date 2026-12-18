@@ -410,3 +410,34 @@ func TestParseAFIRJSON_EmptyPayload(t *testing.T) {
 		t.Errorf("Kind = %q, want empty", doc.Kind)
 	}
 }
+
+// EnBW wraps each status in the generic aegiRefillPointStatus rather than the
+// electric-charging subtype; both must yield the same update.
+const afirStatusGenericJSON = `{"messageContainer":{"payload":[{"aegiEnergyInfrastructureStatusPublication":{
+ "lang":"de","publicationTime":"2026-12-18T09:00:00Z",
+ "publicationCreator":{"country":"DE","nationalIdentifier":"DE-NAP-EnBWAG"},
+ "energyInfrastructureSiteStatus":[{"reference":{"targetClass":"FacilityObject","idG":"14253"},
+  "energyInfrastructureStationStatus":[{"reference":{"targetClass":"FacilityObject","idG":"14253"},
+   "refillPointStatus":[
+    {"aegiRefillPointStatus":{"reference":{"targetClass":"FacilityObject","idG":"DE*EBW*E915135*1"},"lastUpdated":"2026-12-18T08:46:09.661+01:00","status":{"value":"available"}}},
+    {"aegiRefillPointStatus":{"reference":{"targetClass":"FacilityObject","idG":"DE*EBW*E915135*2"},"lastUpdated":"2026-12-18T09:13:10.671+01:00","status":{"value":"charging"}}}
+   ]}]}]}}]}}`
+
+func TestParseAFIRJSON_StatusGenericWrapper(t *testing.T) {
+	doc, err := ParseAFIRJSON([]byte(afirStatusGenericJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Statuses) != 2 {
+		t.Fatalf("statuses = %d, want 2", len(doc.Statuses))
+	}
+	for uid, want := range map[string]string{"DE*EBW*E915135*1": "AVAILABLE", "DE*EBW*E915135*2": "CHARGING"} {
+		s := findStatus(doc, uid)
+		if s == nil {
+			t.Fatalf("status %s missing: %+v", uid, doc.Statuses)
+		}
+		if s.Status != want || s.LastUpdated.IsZero() {
+			t.Errorf("%s = %+v, want %s with a timestamp", uid, *s, want)
+		}
+	}
+}

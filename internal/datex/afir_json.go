@@ -318,8 +318,19 @@ type jafirChargingPointStatus struct {
 	} `json:"energyRateUpdate"`
 }
 
+// jafirRefillPointStatus is one refill point's status. Publishers use either
+// the electric-charging subtype or the generic AFIR RefillPointStatus wrapper
+// (EnBW does the latter); both carry the same fields.
 type jafirRefillPointStatus struct {
 	ChargingPointStatus jafirChargingPointStatus `json:"aegiElectricChargingPointStatus"`
+	GenericStatus       jafirChargingPointStatus `json:"aegiRefillPointStatus"`
+}
+
+func (r jafirRefillPointStatus) status() jafirChargingPointStatus {
+	if r.ChargingPointStatus.Reference.IDG == "" && r.GenericStatus.Reference.IDG != "" {
+		return r.GenericStatus
+	}
+	return r.ChargingPointStatus
 }
 
 type jafirStationStatus struct {
@@ -496,7 +507,7 @@ func jafirBuildStatus(doc *AFIRDoc, pub *jafirStatusPublication) {
 	for _, site := range pub.SiteStatus {
 		for _, st := range site.StationStatus {
 			for _, rp := range st.RefillPointStatus {
-				cps := rp.ChargingPointStatus
+				cps := rp.status()
 				upd := AFIRStatusUpdate{
 					EVSEUID: cps.Reference.IDG,
 					Status:  jafirMapStatus(cps.Status.Value),
