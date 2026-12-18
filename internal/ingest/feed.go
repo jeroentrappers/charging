@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/appmire/charging/internal/antwerpen"
 	"github.com/appmire/charging/internal/bnetza"
 	"github.com/appmire/charging/internal/datex"
 	"github.com/appmire/charging/internal/ecomovement"
@@ -52,6 +53,9 @@ func feedFor(src source.Source) feed {
 		return newMobilithekFeed(src.CPO.ID, src.CPO.OCPIBaseURL)
 	case "bnetza":
 		return locFeed{cpoID: src.CPO.ID, url: src.CPO.OCPIBaseURL, token: src.Token, fetch: bnetza.Fetch}
+	case "antwerpen":
+		// BE City of Antwerp "oplaadplaatsen" ArcGIS layer, location-only.
+		return locFeed{cpoID: src.CPO.ID, url: src.CPO.OCPIBaseURL, token: src.Token, fetch: antwerpen.Fetch}
 	case "irve":
 		// FR: "<static-geojson>" alone, or "<static-geojson>|<dynamic-csv>" to
 		// overlay the national dynamic file's availability on the static base.

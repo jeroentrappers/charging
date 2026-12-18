@@ -17,8 +17,8 @@ func (s *Store) RecomputeSuperseded(ctx context.Context) (int64, error) {
 		UPDATE charger reg SET superseded = true
 		FROM charger rich
 		JOIN cpo rp ON rp.id = rich.cpo_id
-		WHERE rp.source_type NOT IN ('bnetza','irve')
-		  AND reg.cpo_id IN (SELECT id FROM cpo WHERE source_type IN ('bnetza','irve'))
+		WHERE rp.source_type NOT IN (`+registerTypes+`)
+		  AND reg.cpo_id IN (SELECT id FROM cpo WHERE source_type IN (`+registerTypes+`))
 		  AND reg.id <> rich.id
 		  AND ST_DWithin(reg.geom, rich.geom, 40)
 		  AND upper(replace(COALESCE(reg.plug_type,''),'_','')) = upper(replace(COALESCE(rich.plug_type,''),'_',''))`)

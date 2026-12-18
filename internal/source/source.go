@@ -68,6 +68,34 @@ func Seeds() []store.CPO {
 			Enabled:     true,        // polled once ENERGYVISION_TOKEN is set
 		},
 		{
+			// 🇧🇪 Mobiflow (Optimile NV) AFIR DATEX II, listed on transportdata.be:
+			// open static table (hourly) + status feed with live availability AND
+			// live ad-hoc price, ~2,800 sites / ~10,800 charging points (2026-12),
+			// almost none of them in any other source. No key.
+			ID:          "mobiflow",
+			Name:        "Mobiflow",
+			OCPIBaseURL: "https://my.mobiflow.be/co/datex/energy-infrastructure.xml?country_code=be|https://my.mobiflow.be/co/datex/energy-infrastructure-status.xml?country_code=be",
+			SourceType:  "datex_afir",
+			Country:     "BE",
+			PollCron:    "15 * * * *",  // the table is regenerated hourly
+			StatusCron:  "*/2 * * * *", // ~13 MB per poll; the sig cache makes unchanged polls cheap
+			Enabled:     true,
+		},
+		{
+			// 🇧🇪 City of Antwerp "oplaadplaatsen" (ArcGIS layer, listed on
+			// transportdata.be): ~3,300 public points, location-only. A register:
+			// rows are hidden where a richer source covers the spot, which leaves
+			// mainly the city car parks nobody else publishes.
+			ID:          "antwerpen",
+			Name:        "Stad Antwerpen",
+			OCPIBaseURL: "https://geodata.antwerpen.be/arcgissql/rest/services/P_Portal/portal_publiek5/MapServer/572",
+			SourceType:  "antwerpen",
+			Country:     "BE",
+			PollCron:    "40 5 * * 1", // weekly; the layer changes rarely
+			StatusCron:  "40 5 * * 1", // no live status
+			Enabled:     true,
+		},
+		{
 			// 🇧🇪 Tesla Belgium roaming feed (transportdata.be NAP). OCPI 2.2.1,
 			// validated live: ~92 locations with real-time EVSE status
 			// (AVAILABLE/CHARGING/OUTOFORDER). LOCATIONS-ONLY — Tesla advertises no

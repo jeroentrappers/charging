@@ -33,6 +33,7 @@ func TestFeedFor_SourceTypes(t *testing.T) {
 		{"irve", "https://example.test/static.geojson|https://example.test/dyn.csv", "ingest.irveFeed"},
 		{"eipa", "https://example.test/reader/export-data", "ingest.eipaFeed"},
 		{"econtrol", "https://example.test/charge/1.0", "ingest.econtrolFeed"},
+		{"antwerpen", "https://example.test/MapServer/572", "ingest.locFeed"},
 	}
 	for _, c := range cases {
 		src := source.Source{CPO: store.CPO{ID: "x", SourceType: c.sourceType, OCPIBaseURL: c.url}}

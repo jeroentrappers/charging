@@ -622,6 +622,10 @@ type NearbyQuery struct {
 	Cluster bool `json:"cluster"`
 }
 
+// registerTypes are the location-only register sources (no price, no live
+// status) whose rows are hidden where a richer source covers the same spot.
+const registerTypes = `'bnetza','irve','antwerpen'`
+
 // supersededByRicherSource is a SQL boolean (referencing the charger alias `c`
 // and cpo alias `p`) that is TRUE when a row is a redundant cross-source
 // duplicate: it comes from a blanket location-only register (bnetza/irve) AND a
@@ -630,9 +634,9 @@ type NearbyQuery struct {
 // copy so e.g. a GP JOULE site published via both BNetzA and the Mobilithek
 // AFIR push appears once, as the priced version. Rich sources are never hidden.
 const supersededByRicherSource = `
-	COALESCE(p.source_type,'') IN ('bnetza','irve') AND EXISTS (
+	COALESCE(p.source_type,'') IN (` + registerTypes + `) AND EXISTS (
 		SELECT 1 FROM charger dc JOIN cpo dp ON dp.id = dc.cpo_id
-		 WHERE dp.source_type NOT IN ('bnetza','irve')
+		 WHERE dp.source_type NOT IN (` + registerTypes + `)
 		   AND dc.id <> c.id
 		   AND ST_DWithin(dc.geom, c.geom, 40)
 		   AND upper(replace(COALESCE(dc.plug_type,''),'_','')) = upper(replace(COALESCE(c.plug_type,''),'_','')))`
