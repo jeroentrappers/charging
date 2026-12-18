@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/appmire/charging/internal/model"
@@ -109,7 +110,7 @@ type jafirCreatorWire struct {
 type jafirEnergyPrice struct {
 	PriceType             jafirValued `json:"priceType"`
 	Value                 float64     `json:"value"`
-	TaxIncluded           bool        `json:"taxIncluded"`
+	TaxIncluded           *bool       `json:"taxIncluded"` // nil: not stated
 	TaxRate               float64     `json:"taxRate"`
 	AdditionalInformation jafirML     `json:"additionalInformation"`
 	// TimeBasedApplicability carries the AFIR structured grace threshold: the
@@ -127,8 +128,21 @@ type jafirEnergyRate struct {
 	EnergyPrice        []jafirEnergyPrice `json:"energyPrice"`
 }
 
+// jafirElectricEnergy holds a refill point's, station's or site's rates: given
+// inline (energyRate) and/or by id (energyRateByReference) pointing at a rate
+// defined elsewhere in the same table — Ladenetz, BDO and others define each
+// rate once on the station and reference it from every charging point.
 type jafirElectricEnergy struct {
-	EnergyRate []jafirEnergyRate `json:"energyRate"`
+	EnergyRate            []jafirEnergyRate `json:"energyRate"`
+	EnergyRateByReference []struct {
+		IDG string `json:"idG"`
+	} `json:"energyRateByReference"`
+}
+
+// jafirEnergyProduct is DATEX II v3's typed wrapper for the same content
+// (GLS publishes its rates as energyProduct > aegiElectricEnergy).
+type jafirEnergyProduct struct {
+	ElectricEnergy jafirElectricEnergy `json:"aegiElectricEnergy"`
 }
 
 type jafirConnector struct {
@@ -159,6 +173,16 @@ type jafirChargingPoint struct {
 	CurrentType        jafirValued           `json:"currentType"`
 	Connector          []jafirConnector      `json:"connector"`
 	ElectricEnergy     []jafirElectricEnergy `json:"electricEnergy"`
+	EnergyProduct      []jafirEnergyProduct  `json:"energyProduct"`
+}
+
+// energy returns the charging point's rate holders, from both encodings.
+func (cp jafirChargingPoint) energy() []jafirElectricEnergy {
+	out := append([]jafirElectricEnergy(nil), cp.ElectricEnergy...)
+	for _, p := range cp.EnergyProduct {
+		out = append(out, p.ElectricEnergy)
+	}
+	return out
 }
 
 type jafirRefillPoint struct {
@@ -173,6 +197,10 @@ type jafirStation struct {
 	Operator             jafirOperator      `json:"operator"`
 	EnergyDistributor    jafirOperator      `json:"energyDistributor"`
 	RefillPoint          []jafirRefillPoint `json:"refillPoint"`
+	// ElectricEnergy on the station applies to its refill points that carry
+	// no rate of their own (RUE, Rehl, Tesla), and is where referenced rates
+	// are usually defined.
+	ElectricEnergy []jafirElectricEnergy `json:"electricEnergy"`
 }
 
 // operatorName is the readable network name: the AFIR operator when published,
@@ -258,13 +286,14 @@ type jafirAddress struct {
 }
 
 type jafirSite struct {
-	IDG               string         `json:"idG"`
-	TypeOfSite        jafirValued    `json:"typeOfSite"`
-	LocationReference jafirLocRef    `json:"locationReference"`
-	Entrance          []jafirLocRef  `json:"entrance"`
-	Operator          jafirOperator  `json:"operator"`
-	EnergyDistributor jafirOperator  `json:"energyDistributor"`
-	Station           []jafirStation `json:"energyInfrastructureStation"`
+	IDG               string                `json:"idG"`
+	TypeOfSite        jafirValued           `json:"typeOfSite"`
+	LocationReference jafirLocRef           `json:"locationReference"`
+	Entrance          []jafirLocRef         `json:"entrance"`
+	Operator          jafirOperator         `json:"operator"`
+	EnergyDistributor jafirOperator         `json:"energyDistributor"`
+	Station           []jafirStation        `json:"energyInfrastructureStation"`
+	ElectricEnergy    []jafirElectricEnergy `json:"electricEnergy"`
 }
 
 // location returns the site's coordinates + address: the AFIR locationReference
@@ -430,6 +459,7 @@ func jafirBuildTable(doc *AFIRDoc, pub *jafirTablePublication) {
 	doc.Creator = AFIRCreator{Country: pub.PublicationCreator.Country, NationalIdentifier: pub.PublicationCreator.NationalIdentifier}
 
 	for _, tbl := range pub.Table {
+		rateIdx := jafirRateIndex(tbl)
 		for _, site := range tbl.Site {
 			for _, st := range site.Station {
 				// Location/operator/address may sit on the station (Grid and Co.)
@@ -462,7 +492,16 @@ func jafirBuildTable(doc *AFIRDoc, pub *jafirTablePublication) {
 					if id := jafirEVSEID(cp); id != "" {
 						doc.EVSEIDs[cp.IDG] = id
 					}
-					tariffID := jafirBuildTariff(doc, cp.ElectricEnergy)
+					// A refill point's price: its own rates, else the ones it
+					// references, else its station's, else its site's.
+					rates := jafirResolveRates(cp.energy(), rateIdx)
+					if len(rates) == 0 {
+						rates = jafirResolveRates(st.ElectricEnergy, rateIdx)
+					}
+					if len(rates) == 0 {
+						rates = jafirResolveRates(site.ElectricEnergy, rateIdx)
+					}
+					tariffID := jafirBuildTariff(doc, rates, jafirFirstNonEmpty(st.IDG, site.IDG, cp.IDG))
 
 					ct := model.CurrentAC
 					if cp.CurrentType.Value == "dc" {
@@ -526,7 +565,7 @@ func jafirBuildStatus(doc *AFIRDoc, pub *jafirStatusPublication) {
 						}
 					}
 					er := cps.EnergyRateUpdate[sel]
-					comps := jafirPriceComponents(er.EnergyPrice)
+					comps := jafirPriceComponents(er.EnergyPrice, doc.Creator.Country)
 					if len(comps) > 0 {
 						currency := "EUR"
 						if len(er.ApplicableCurrency) > 0 && er.ApplicableCurrency[0] != "" {
@@ -546,14 +585,57 @@ func jafirBuildStatus(doc *AFIRDoc, pub *jafirStatusPublication) {
 	}
 }
 
+// jafirRateIndex maps every rate a table defines, at any level, by its idG, so
+// energyRateByReference can be resolved.
+func jafirRateIndex(tbl jafirTable) map[string]jafirEnergyRate {
+	idx := map[string]jafirEnergyRate{}
+	add := func(ees []jafirElectricEnergy) {
+		for _, ee := range ees {
+			for _, r := range ee.EnergyRate {
+				if r.IDG != "" {
+					if _, dup := idx[r.IDG]; !dup {
+						idx[r.IDG] = r
+					}
+				}
+			}
+		}
+	}
+	for _, site := range tbl.Site {
+		add(site.ElectricEnergy)
+		for _, st := range site.Station {
+			add(st.ElectricEnergy)
+			for _, rp := range st.RefillPoint {
+				add(rp.ChargingPoint.energy())
+			}
+		}
+	}
+	return idx
+}
+
+// jafirResolveRates returns the inline rates of ees, or failing that the rates
+// they reference.
+func jafirResolveRates(ees []jafirElectricEnergy, idx map[string]jafirEnergyRate) []jafirEnergyRate {
+	var rates []jafirEnergyRate
+	for _, ee := range ees {
+		rates = append(rates, ee.EnergyRate...)
+	}
+	if len(rates) > 0 {
+		return rates
+	}
+	for _, ee := range ees {
+		for _, ref := range ee.EnergyRateByReference {
+			if r, ok := idx[ref.IDG]; ok {
+				rates = append(rates, r)
+			}
+		}
+	}
+	return rates
+}
+
 // jafirBuildTariff selects the ad-hoc (else first) energyRate from a refill point,
 // records the corresponding model.Tariff in doc.Tariffs keyed by its idG, and
 // returns that id. Returns "" if there's no usable rate.
-func jafirBuildTariff(doc *AFIRDoc, ee []jafirElectricEnergy) string {
-	var rates []jafirEnergyRate
-	for _, e := range ee {
-		rates = append(rates, e.EnergyRate...)
-	}
+func jafirBuildTariff(doc *AFIRDoc, rates []jafirEnergyRate, scope string) string {
 	if len(rates) == 0 {
 		return ""
 	}
@@ -567,7 +649,7 @@ func jafirBuildTariff(doc *AFIRDoc, ee []jafirElectricEnergy) string {
 	if sel.IDG == "" {
 		return ""
 	}
-	comps := jafirPriceComponents(sel.EnergyPrice)
+	comps := jafirPriceComponents(sel.EnergyPrice, doc.Creator.Country)
 	if len(comps) == 0 {
 		return "" // nothing priceable (e.g. a €0 flat fee standing in for a missing tariff)
 	}
@@ -575,20 +657,31 @@ func jafirBuildTariff(doc *AFIRDoc, ee []jafirElectricEnergy) string {
 	if len(sel.ApplicableCurrency) > 0 && sel.ApplicableCurrency[0] != "" {
 		currency = sel.ApplicableCurrency[0]
 	}
-	doc.Tariffs[sel.IDG] = model.Tariff{
+	t := model.Tariff{
 		OCPIID:   sel.IDG,
 		Currency: currency,
 		Elements: []model.TariffElement{{PriceComponents: comps}},
 	}
-	return sel.IDG
+	// Rate ids are only unique per publisher's own scheme: RUE names every
+	// station's rate "Tariff 1". If the id is taken by different prices, key
+	// this one by its station too rather than overwrite the other.
+	key := sel.IDG
+	if prev, ok := doc.Tariffs[key]; ok && prev.Hash() != t.Hash() {
+		key = sel.IDG + "@" + scope
+		t.OCPIID = key
+	}
+	doc.Tariffs[key] = t
+	return key
 }
 
 // jafirPriceComponents maps AFIR energyPrice entries to our price components,
 // as the driver-facing (tax-inclusive) price.
-func jafirPriceComponents(prices []jafirEnergyPrice) []model.PriceComponent {
+// country is the publisher's, for the VAT of prices published net without a
+// rate.
+func jafirPriceComponents(prices []jafirEnergyPrice, country string) []model.PriceComponent {
 	var out []model.PriceComponent
 	for _, ep := range prices {
-		v := jafirGrossPrice(ep)
+		v := jafirGrossPrice(ep, country)
 		switch ep.PriceType.Value {
 		case "pricePerKWh":
 			out = append(out, model.PriceComponent{Type: "ENERGY", Price: v})
@@ -689,15 +782,31 @@ func jafirEVSEID(cp jafirChargingPoint) string {
 // taxRate alongside. Publishers disagree on that rate's unit — Eco-Movement's
 // Belgian feed mixes 21 and 0.21 for the same 21% VAT — so a rate above 1 is
 // read as a percentage and anything at or below it as a fraction.
-func jafirGrossPrice(ep jafirEnergyPrice) float64 {
-	if ep.TaxIncluded || ep.TaxRate <= 0 {
+func jafirGrossPrice(ep jafirEnergyPrice, country string) float64 {
+	if ep.TaxIncluded == nil || *ep.TaxIncluded {
 		return ep.Value
 	}
 	rate := ep.TaxRate
+	if rate <= 0 {
+		// Explicitly net but no rate given (Ladenetz): a driver pays the
+		// country's standard VAT on top, so add it rather than show the net
+		// figure as the price.
+		rate = standardVAT[strings.ToUpper(country)]
+		if rate <= 0 {
+			return ep.Value
+		}
+	}
 	if rate > 1 {
 		rate /= 100
 	}
 	return jafirRound4(ep.Value * (1 + rate))
+}
+
+// standardVAT is each country's standard VAT rate in percent, for prices a
+// publisher marks as net without stating the rate.
+var standardVAT = map[string]float64{
+	"AT": 20, "BE": 21, "CH": 8.1, "CZ": 21, "DE": 19, "DK": 25, "ES": 21, "FI": 25.5,
+	"FR": 20, "IT": 22, "LU": 17, "NL": 21, "NO": 25, "PL": 23, "PT": 23, "SE": 25,
 }
 
 func jafirRound1(v float64) float64 { return math.Round(v*10) / 10 }

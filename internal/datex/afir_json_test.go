@@ -1,6 +1,8 @@
 package datex
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/appmire/charging/internal/model"
@@ -438,6 +440,96 @@ func TestParseAFIRJSON_StatusGenericWrapper(t *testing.T) {
 		}
 		if s.Status != want || s.LastUpdated.IsZero() {
 			t.Errorf("%s = %+v, want %s with a timestamp", uid, *s, want)
+		}
+	}
+}
+
+// afirRatesTable builds a one-table publication from station fragments.
+func afirRatesTable(country string, stations ...string) string {
+	return `{"payload":{"aegiEnergyInfrastructureTablePublication":{"lang":"de","publicationTime":"x",
+ "publicationCreator":{"country":"` + country + `","nationalIdentifier":"DE-NAP-TEST"},
+ "energyInfrastructureTable":[{"idG":"t","tableName":"T","energyInfrastructureSite":[{"idG":"site",
+  "locationReference":{"locAreaLocation":{"coordinatesForDisplay":{"latitude":50.0,"longitude":8.0}}},
+  "energyInfrastructureStation":[` + strings.Join(stations, ",") + `]}]}]}}}`
+}
+
+func afirRateJSON(id string, price float64, extra string) string {
+	return fmt.Sprintf(`{"idG":%q,"ratePolicy":{"value":"adHoc"},"applicableCurrency":["EUR"],"energyPrice":[{"priceType":{"value":"pricePerKWh"},"value":%v%s}]}`, id, price, extra)
+}
+
+func afirPointJSON(id, energy string) string {
+	return `{"aegiElectricChargingPoint":{"idG":"` + id + `","currentType":{"value":"ac"},` + energy +
+		`"connector":[{"connectorType":{"value":"iec62196T2"},"maxPowerAtSocket":11000}]}}`
+}
+
+func afirStationJSON(id, stationEnergy string, points ...string) string {
+	return `{"idG":"` + id + `",` + stationEnergy + `"refillPoint":[` + strings.Join(points, ",") + `]}`
+}
+
+// Rates may sit on the station (RUE, Tesla), be referenced from the charging
+// point (Ladenetz, BDO), or come wrapped in energyProduct (GLS).
+func TestParseAFIRJSON_RateLocations(t *testing.T) {
+	doc := parseTbl(t, afirRatesTable("DE",
+		afirStationJSON("st-station",
+			`"electricEnergy":[{"energyRate":[`+afirRateJSON("r-station", 0.40, `,"taxIncluded":true`)+`]}],`,
+			afirPointJSON("cp-station", "")),
+		afirStationJSON("st-ref",
+			`"electricEnergy":[{"energyRate":[`+afirRateJSON("r-ref", 0.45, `,"taxIncluded":true`)+`]}],`,
+			afirPointJSON("cp-ref", `"electricEnergy":[{"energyRateByReference":[{"targetClass":"EnergyRate","idG":"r-ref"}]}],`)),
+		afirStationJSON("st-product", "",
+			afirPointJSON("cp-product", `"energyProduct":[{"aegiElectricEnergy":{"energyRate":[`+afirRateJSON("r-product", 0.50, `,"taxIncluded":true`)+`]}}],`)),
+		afirStationJSON("st-none", "", afirPointJSON("cp-none", "")),
+	))
+	want := map[string]float64{"cp-station": 0.40, "cp-ref": 0.45, "cp-product": 0.50}
+	for _, c := range doc.Connectors {
+		w, priced := want[c.EVSEUID]
+		tar, ok := doc.Tariffs[c.TariffID]
+		if !priced {
+			if c.TariffID != "" {
+				t.Errorf("%s: unexpected tariff %q", c.EVSEUID, c.TariffID)
+			}
+			continue
+		}
+		if !ok || tar.Elements[0].PriceComponents[0].Price != w {
+			t.Errorf("%s: tariff %q = %+v, want %.2f/kWh", c.EVSEUID, c.TariffID, tar, w)
+		}
+	}
+}
+
+// RUE names every station's rate "Tariff 1"; different prices under the same
+// id must not overwrite each other.
+func TestParseAFIRJSON_RateIDCollision(t *testing.T) {
+	doc := parseTbl(t, afirRatesTable("DE",
+		afirStationJSON("st-a", `"electricEnergy":[{"energyRate":[`+afirRateJSON("Tariff 1", 0.40, `,"taxIncluded":true`)+`]}],`, afirPointJSON("cp-a", "")),
+		afirStationJSON("st-b", `"electricEnergy":[{"energyRate":[`+afirRateJSON("Tariff 1", 0.60, `,"taxIncluded":true`)+`]}],`, afirPointJSON("cp-b", "")),
+		afirStationJSON("st-c", `"electricEnergy":[{"energyRate":[`+afirRateJSON("Tariff 1", 0.40, `,"taxIncluded":true`)+`]}],`, afirPointJSON("cp-c", "")),
+	))
+	got := map[string]float64{}
+	ids := map[string]string{}
+	for _, c := range doc.Connectors {
+		got[c.EVSEUID] = doc.Tariffs[c.TariffID].Elements[0].PriceComponents[0].Price
+		ids[c.EVSEUID] = c.TariffID
+	}
+	if got["cp-a"] != 0.40 || got["cp-b"] != 0.60 || got["cp-c"] != 0.40 {
+		t.Fatalf("prices = %v (ids %v)", got, ids)
+	}
+	if ids["cp-a"] != ids["cp-c"] {
+		t.Errorf("identical rates should share a key: %v", ids)
+	}
+}
+
+// A price explicitly marked net with no rate gets the country's standard VAT
+// (Ladenetz); one that doesn't state taxIncluded is taken as published.
+func TestParseAFIRJSON_NetPriceWithoutRate(t *testing.T) {
+	doc := parseTbl(t, afirRatesTable("DE",
+		afirStationJSON("st-net", `"electricEnergy":[{"energyRate":[`+afirRateJSON("r-net", 0.378, `,"taxIncluded":false`)+`]}],`, afirPointJSON("cp-net", "")),
+		afirStationJSON("st-unstated", `"electricEnergy":[{"energyRate":[`+afirRateJSON("r-unstated", 0.55, "")+`]}],`, afirPointJSON("cp-unstated", "")),
+		afirStationJSON("st-rate", `"electricEnergy":[{"energyRate":[`+afirRateJSON("r-rate", 0.50, `,"taxIncluded":false,"taxRate":19`)+`]}],`, afirPointJSON("cp-rate", "")),
+	))
+	want := map[string]float64{"cp-net": 0.4498, "cp-unstated": 0.55, "cp-rate": 0.595}
+	for _, c := range doc.Connectors {
+		if p := doc.Tariffs[c.TariffID].Elements[0].PriceComponents[0].Price; p != want[c.EVSEUID] {
+			t.Errorf("%s = %v, want %v", c.EVSEUID, p, want[c.EVSEUID])
 		}
 	}
 }

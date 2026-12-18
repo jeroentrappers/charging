@@ -65,7 +65,7 @@ func TestPriceComponents_GraceThreshold_JSON(t *testing.T) {
 		"additionalInformation":{"values":[{"lang":"de","value":"Der Minutenpreis wird erst nach 180 Minuten erhoben"}]}}`), &ep); err != nil {
 		t.Fatal(err)
 	}
-	comps := jafirPriceComponents([]jafirEnergyPrice{ep})
+	comps := jafirPriceComponents([]jafirEnergyPrice{ep}, "DE")
 	timeC, ok := findType(comps, "TIME")
 	if !ok {
 		t.Fatalf("no TIME component built; got %+v", comps)
