@@ -825,7 +825,12 @@ func (s *Store) ChargersAlongRoute(ctx context.Context, lineWKT string, bufferM 
 		LIMIT $6`, freshExpr, freshExpr)
 
 	fetch := func(includeUnpriced bool) ([]NearbyCharger, error) {
-		rows, err := s.Pool.Query(ctx, query,
+		// Unprepared on purpose: after five runs on a connection Postgres
+		// switches a prepared statement to a generic plan, and for this query
+		// (route length varies hugely) that plan is catastrophic — 0.2 s became
+		// 14 s, and a long route ran for over ten minutes. Exec mode plans each
+		// call with its real parameters.
+		rows, err := s.Pool.Query(ctx, query, pgx.QueryExecModeExec,
 			lineWKT, bufferM, q.MinPowerKW, q.PlugType, q.OnlyAvail, q.Limit, staleSecs, q.IncludePrivate, includeUnpriced)
 		if err != nil {
 			return nil, err

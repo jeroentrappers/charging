@@ -211,6 +211,7 @@ func (s *server) routes(corsOrigins string) http.Handler {
 	r.Use(middleware.RequestID, middleware.Recoverer)
 	r.Use(corsMiddleware(corsOrigins))
 	r.Use(s.recordAPI) // first-party product analytics (records after routing; never blocks)
+	r.Use(queryDeadline(chargerQueryTimeout))
 
 	// When the API is reverse-proxied under a path prefix (e.g. nginx maps
 	// /api/ -> this server with the prefix stripped), the served paths stay at
@@ -540,5 +541,25 @@ func scalarDocs(basePath string) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write([]byte(html))
+	}
+}
+
+// chargerQueryTimeout bounds a charger lookup. Its database queries run on the
+// request context, so when the deadline passes they are cancelled instead of
+// holding a database core for minutes after the client has given up.
+const chargerQueryTimeout = 30 * time.Second
+
+// queryDeadline puts a deadline on GET /chargers... requests. Other routes are
+// left alone: admin and export work legitimately runs longer.
+func queryDeadline(d time.Duration) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && (r.URL.Path == "/chargers" || strings.HasPrefix(r.URL.Path, "/chargers/")) {
+				ctx, cancel := context.WithTimeout(r.Context(), d)
+				defer cancel()
+				r = r.WithContext(ctx)
+			}
+			next.ServeHTTP(w, r)
+		})
 	}
 }
