@@ -695,7 +695,16 @@ type econtrolTreeEntry struct {
 	stations []econtrol.Station
 }
 
+// Availability reads the points through tiled searches where the country is
+// supported (~1,100 requests instead of ~15,800), else walks the register.
 func (f econtrolFeed) Availability(ctx context.Context) ([]model.Connector, error) {
+	if econtrol.CanSearch(f.country) {
+		conns, _, err := f.client.SearchPoints(ctx, f.cpoID, f.country)
+		if err != nil {
+			return nil, fmt.Errorf("econtrol search %s: %w", f.cpoID, err)
+		}
+		return conns, nil
+	}
 	conns, _, err := f.load(ctx, false)
 	return conns, err
 }
@@ -704,8 +713,8 @@ func (f econtrolFeed) Full(ctx context.Context) ([]model.Connector, map[string]m
 	return f.load(ctx, true)
 }
 
-// load walks the register. Status and price both live on the point payload, so
-// there is no cheaper path for availability than re-reading the points.
+// load walks the register: the full pass, and availability for countries that
+// search cannot tile.
 func (f econtrolFeed) load(ctx context.Context, fresh bool) ([]model.Connector, map[string]model.Tariff, error) {
 	stations, err := f.stations(ctx, fresh)
 	if err != nil {
