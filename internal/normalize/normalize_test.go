@@ -65,3 +65,22 @@ func TestConnectorPowerKW(t *testing.T) {
 		})
 	}
 }
+
+// A connector listing several tariffs gets the first one the feed publishes,
+// not an expired one ahead of it in the list.
+func TestFromOCPI_PicksFirstPublishedTariff(t *testing.T) {
+	loc := ocpi.Location{
+		ID: "L1", Coordinates: ocpi.GeoLocation{Latitude: "60.1", Longitude: "24.9"},
+		EVSEs: []ocpi.EVSE{{UID: "FI*EPA*E1", Connectors: []ocpi.Connector{
+			{ID: "1", TariffIDs: []string{"EXPIRED", "CURRENT"}},
+			{ID: "2", TariffIDs: []string{"GONE"}},
+		}}},
+	}
+	res := FromOCPI("fi", []ocpi.Location{loc}, []ocpi.Tariff{{ID: "CURRENT", Currency: "EUR"}})
+	if got := res.Connectors[0].TariffID; got != "CURRENT" {
+		t.Errorf("connector 1: tariff %q, want CURRENT", got)
+	}
+	if got := res.Connectors[1].TariffID; got != "GONE" {
+		t.Errorf("connector 2: tariff %q, want the unresolved first id GONE", got)
+	}
+}

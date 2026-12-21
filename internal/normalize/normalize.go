@@ -40,12 +40,30 @@ func FromOCPI(cpoID string, locations []ocpi.Location, tariffs []ocpi.Tariff) Re
 					PostalCode:  loc.PostalCode,
 					City:        loc.City,
 					EVSEStatus:  evse.Status,
-					TariffID:    con.Tariff(),
+					TariffID:    publishedTariff(con, res.Tariffs),
 				})
 			}
 		}
 	}
 	return res
+}
+
+// publishedTariff picks the connector's tariff: the first of its tariff ids
+// that the feed publishes. A connector may list several, and the first can be
+// one the publisher no longer serves — eParking (FI) keeps expired tariffs at
+// the head of the list, which Fintraffic leaves out of /tariffs — while a later
+// id is current. Falls back to the first id, so an unresolvable reference is
+// handled as before.
+func publishedTariff(con ocpi.Connector, tariffs map[string]model.Tariff) string {
+	if con.TariffID != "" {
+		return con.TariffID
+	}
+	for _, id := range con.TariffIDs {
+		if _, ok := tariffs[id]; ok {
+			return id
+		}
+	}
+	return con.Tariff()
 }
 
 func normalizeTariff(t ocpi.Tariff) model.Tariff {
