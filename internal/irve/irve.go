@@ -30,7 +30,7 @@ import (
 
 // DynamicMaxAge bounds how old a row in the dynamic file may be and still be
 // treated as a statement about availability. The consolidated dynamic file is
-// rebuilt daily but carries every point any publisher ever reported, so a large
+// rebuilt every few minutes but carries every point any publisher ever reported, so a large
 // share of its rows are months stale — reporting those as "libre" would invent
 // availability. Rows older than this are ignored, leaving the point's status
 // unknown.

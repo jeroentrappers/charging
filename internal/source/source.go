@@ -190,8 +190,8 @@ func Seeds() []store.CPO {
 			OCPIBaseURL: "https://www.data.gouv.fr/api/1/datasets/r/7eee8f09-5d1b-4f48-a304-5e99e8da1e26|https://proxy.transport.data.gouv.fr/resource/consolidation-nationale-irve-dynamique",
 			SourceType:  "irve",
 			Country:     "FR",
-			PollCron:    "0 6 2 * *",  // monthly identity refresh (the 585 MB base)
-			StatusCron:  "30 3 * * *", // daily — the dynamic file is rebuilt nightly (~00:45)
+			PollCron:    "0 6 2 * *",    // monthly identity refresh (the 585 MB base)
+			StatusCron:  "*/10 * * * *", // dynamic file rebuilt every few minutes; one 10 MB download
 			Enabled:     true,
 		},
 		{
