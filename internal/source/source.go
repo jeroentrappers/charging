@@ -156,7 +156,7 @@ func Seeds() []store.CPO {
 			OCPIVersion: "2.2.1",
 			SourceType:  "ocpi_file_gz",
 			Country:     "NL",
-			PollCron:    "0 4 * * *", // daily price refresh
+			PollCron:    "35 * * * *", // hourly: ~60 tariffs change an hour; a pass is ~25 s
 			StatusCron:  "*/5 * * * *", // NDW rewrites the file every minute; the engine writes only connectors that changed
 			Enabled:     true,        // open data, no key required
 		},
