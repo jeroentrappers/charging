@@ -533,8 +533,14 @@ func (e *Engine) processStatusTariff(ctx context.Context, id int64, conn model.C
 	if err != nil {
 		return false, fmt.Errorf("current tariff rate: %w", err)
 	}
-	if found && curID == tar.OCPIID && curHeadline != nil {
-		if headline, _ := e.euroPrices(ctx, tar, conn); headline != nil && math.Abs(*headline-*curHeadline) < 1e-4 {
+	return e.processStatusTariffFrom(ctx, id, conn, tar, store.TariffRate{OCPIID: curID, Headline: curHeadline}, found)
+}
+
+// processStatusTariffFrom is processStatusTariff with the charger's open rate
+// already loaded (in bulk, by applyStatuses).
+func (e *Engine) processStatusTariffFrom(ctx context.Context, id int64, conn model.Connector, tar model.Tariff, cur store.TariffRate, found bool) (bool, error) {
+	if found && cur.OCPIID == tar.OCPIID && cur.Headline != nil {
+		if headline, _ := e.euroPrices(ctx, tar, conn); headline != nil && math.Abs(*headline-*cur.Headline) < 1e-4 {
 			return false, nil
 		}
 	}

@@ -221,22 +221,43 @@ func (e *Engine) applyTable(ctx context.Context, cpoID string, conns []model.Con
 
 // applyStatuses applies live availability (+ optional price) updates by refill-
 // point id. Caller holds the per-CPO lock.
+//
+// It works set-wise: one query finds the chargers of every refill point in the
+// batch, one statement writes all their statuses, one query reads their open
+// rates and one statement confirms the prices that are still current. Only a
+// price that actually changed (or was withdrawn) takes the per-charger path.
+// Per-charger statements made a status push cost several round trips and
+// commits per charge point, which is what bounded the spool drain.
 func (e *Engine) applyStatuses(ctx context.Context, cpoID string, updates []datex.AFIRStatusUpdate) (n int) {
+	if len(updates) == 0 {
+		return 0
+	}
+	uids := make([]string, 0, len(updates))
 	for _, u := range updates {
-		rows, rerr := e.Store.ChargersForEVSE(ctx, cpoID, u.EVSEUID)
-		if rerr != nil {
-			e.Log.Error("mobilithek chargers-for-evse", "cpo", cpoID, "evse", u.EVSEUID, "err", rerr)
-			continue
-		}
+		uids = append(uids, u.EVSEUID)
+	}
+	byEVSE, err := e.Store.ChargersForEVSEs(ctx, cpoID, uids)
+	if err != nil {
+		e.Log.Error("mobilithek chargers-for-evses", "cpo", cpoID, "evses", len(uids), "err", err)
+		return 0
+	}
+
+	type priced struct {
+		row datex.AFIRStatusUpdate
+		ch  store.EVSEConnector
+	}
+	var (
+		writes    []store.StatusWrite
+		withPrice []priced
+		priceIDs  []int64
+	)
+	for _, u := range updates {
 		avail := 0
 		if u.Status == "AVAILABLE" {
 			avail = 1
 		}
-		for _, row := range rows {
-			if serr := e.Store.UpsertStatus(ctx, row.ID, u.Status, avail); serr != nil {
-				e.Log.Error("mobilithek upsert status", "id", row.ID, "err", serr)
-				continue
-			}
+		for _, row := range byEVSE[u.EVSEUID] {
+			writes = append(writes, store.StatusWrite{ChargerID: row.ID, Status: u.Status, AvailableCount: avail})
 			if u.Tariff == nil && u.PriceWithdrawn {
 				// The publisher DID send a price for this point, and it prices
 				// nothing (a €0 flat fee where no tariff has been filed). That is
@@ -249,18 +270,40 @@ func (e *Engine) applyStatuses(ctx context.Context, cpoID string, updates []date
 				}
 			}
 			if u.Tariff != nil && u.Tariff.OCPIID != "" {
-				conn := model.Connector{
-					CPOID: cpoID, EVSEUID: u.EVSEUID, ConnectorID: row.ConnectorID,
-					PowerKW: row.PowerKW, CurrentType: row.CurrentType, TariffID: u.Tariff.OCPIID,
-				}
-				if _, perr := e.processStatusTariff(ctx, row.ID, conn, *u.Tariff); perr != nil {
-					e.Log.Error("mobilithek status tariff", "id", row.ID, "err", perr)
-				} else if cerr := e.Store.ConfirmTariff(ctx, row.ID); cerr != nil {
-					e.Log.Error("mobilithek confirm tariff", "id", row.ID, "err", cerr)
-				}
+				withPrice = append(withPrice, priced{row: u, ch: row})
+				priceIDs = append(priceIDs, row.ID)
 			}
-			n++
 		}
+	}
+	if err := e.Store.UpsertStatuses(ctx, writes); err != nil {
+		e.Log.Error("mobilithek upsert statuses", "cpo", cpoID, "n", len(writes), "err", err)
+		return 0
+	}
+	n = len(writes)
+
+	if len(withPrice) == 0 {
+		return n
+	}
+	current, err := e.Store.CurrentTariffRates(ctx, priceIDs)
+	if err != nil {
+		e.Log.Error("mobilithek current tariff rates", "cpo", cpoID, "err", err)
+		return n
+	}
+	confirm := make([]int64, 0, len(withPrice))
+	for _, p := range withPrice {
+		conn := model.Connector{
+			CPOID: cpoID, EVSEUID: p.row.EVSEUID, ConnectorID: p.ch.ConnectorID,
+			PowerKW: p.ch.PowerKW, CurrentType: p.ch.CurrentType, TariffID: p.row.Tariff.OCPIID,
+		}
+		cur, found := current[p.ch.ID]
+		if _, perr := e.processStatusTariffFrom(ctx, p.ch.ID, conn, *p.row.Tariff, cur, found); perr != nil {
+			e.Log.Error("mobilithek status tariff", "id", p.ch.ID, "err", perr)
+			continue
+		}
+		confirm = append(confirm, p.ch.ID)
+	}
+	if cerr := e.Store.ConfirmTariffs(ctx, confirm); cerr != nil {
+		e.Log.Error("mobilithek confirm tariffs", "cpo", cpoID, "n", len(confirm), "err", cerr)
 	}
 	return n
 }

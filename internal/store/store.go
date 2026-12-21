@@ -325,6 +325,70 @@ func (s *Store) ChargersForEVSEAny(ctx context.Context, evseUID string) ([]EVSEC
 	return out, rows.Err()
 }
 
+// ChargersForEVSEs is ChargersForEVSE for many refill points of one CPO in one
+// query, keyed by evse_uid. EVSEs with no live charger are absent from the map.
+func (s *Store) ChargersForEVSEs(ctx context.Context, cpoID string, evseUIDs []string) (map[string][]EVSEConnector, error) {
+	out := make(map[string][]EVSEConnector, len(evseUIDs))
+	if len(evseUIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.Pool.Query(ctx,
+		`SELECT evse_uid, id, COALESCE(connector_id,''), COALESCE(power_kw,0)::float8, COALESCE(current_type,'')
+		 FROM charger WHERE cpo_id=$1 AND evse_uid = ANY($2) AND NOT retired`, cpoID, evseUIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var uid string
+		var e EVSEConnector
+		if err := rows.Scan(&uid, &e.ID, &e.ConnectorID, &e.PowerKW, &e.CurrentType); err != nil {
+			return nil, err
+		}
+		out[uid] = append(out[uid], e)
+	}
+	return out, rows.Err()
+}
+
+// StatusWrite is one charger's status for UpsertStatuses.
+type StatusWrite struct {
+	ChargerID      int64
+	Status         string
+	AvailableCount int
+}
+
+// UpsertStatuses is UpsertStatus for many chargers in one statement (and one
+// commit). A charger listed twice keeps its last entry, since one INSERT ... ON
+// CONFLICT cannot update the same row twice.
+func (s *Store) UpsertStatuses(ctx context.Context, ws []StatusWrite) error {
+	if len(ws) == 0 {
+		return nil
+	}
+	last := make(map[int64]int, len(ws))
+	for i, w := range ws {
+		last[w.ChargerID] = i
+	}
+	ids := make([]int64, 0, len(last))
+	sts := make([]string, 0, len(last))
+	avs := make([]int32, 0, len(last))
+	for i, w := range ws {
+		if last[w.ChargerID] != i {
+			continue
+		}
+		ids = append(ids, w.ChargerID)
+		sts = append(sts, w.Status)
+		avs = append(avs, int32(w.AvailableCount))
+	}
+	_, err := s.Pool.Exec(ctx, `
+		INSERT INTO charger_status (charger_id, status, available_count, updated_at)
+		SELECT u.id, u.status, u.avail, now()
+		FROM unnest($1::bigint[], $2::text[], $3::int[]) AS u(id, status, avail)
+		ON CONFLICT (charger_id) DO UPDATE SET
+			status=EXCLUDED.status, available_count=EXCLUDED.available_count, updated_at=now()`,
+		ids, sts, avs)
+	return err
+}
+
 func (s *Store) UpsertStatus(ctx context.Context, chargerID int64, status string, availableCount int) error {
 	_, err := s.Pool.Exec(ctx, `
 		INSERT INTO charger_status (charger_id, status, available_count, updated_at)
@@ -413,6 +477,38 @@ func (s *Store) CurrentTariffRate(ctx context.Context, chargerID int64) (ocpiID 
 	return ocpiID, headline, true, nil
 }
 
+// TariffRate is the rate id and headline price of a charger's open tariff
+// version, as CurrentTariffRate reports them.
+type TariffRate struct {
+	OCPIID   string
+	Headline *float64
+}
+
+// CurrentTariffRates is CurrentTariffRate for many chargers in one query.
+// Chargers without an open version are absent from the map.
+func (s *Store) CurrentTariffRates(ctx context.Context, chargerIDs []int64) (map[int64]TariffRate, error) {
+	out := make(map[int64]TariffRate, len(chargerIDs))
+	if len(chargerIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.Pool.Query(ctx,
+		`SELECT charger_id, coalesce(price_components->>'ocpi_id', ''), comparable_price_eur::float8
+		 FROM tariff_version WHERE charger_id = ANY($1) AND observed_to IS NULL`, chargerIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var r TariffRate
+		if err := rows.Scan(&id, &r.OCPIID, &r.Headline); err != nil {
+			return nil, err
+		}
+		out[id] = r
+	}
+	return out, rows.Err()
+}
+
 // TariffWrite is the payload for a new tariff version.
 type TariffWrite struct {
 	Hash              string
@@ -476,6 +572,17 @@ func (s *Store) ConfirmTariff(ctx context.Context, chargerID int64) error {
 	_, err := s.Pool.Exec(ctx,
 		`UPDATE tariff_version SET last_confirmed_at = now() WHERE charger_id=$1 AND observed_to IS NULL`,
 		chargerID)
+	return err
+}
+
+// ConfirmTariffs is ConfirmTariff for many chargers in one statement.
+func (s *Store) ConfirmTariffs(ctx context.Context, chargerIDs []int64) error {
+	if len(chargerIDs) == 0 {
+		return nil
+	}
+	_, err := s.Pool.Exec(ctx,
+		`UPDATE tariff_version SET last_confirmed_at = now() WHERE charger_id = ANY($1) AND observed_to IS NULL`,
+		chargerIDs)
 	return err
 }
 

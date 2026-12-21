@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"os"
 	"testing"
@@ -264,5 +265,79 @@ func TestStaticPullRetiresAbsent(t *testing.T) {
 	}
 	if got, _ := st.ChargersForEVSE(ctx, "mob-other", "x-1"); len(got) != 1 {
 		t.Errorf("mismatched pull retired mob-other's charger")
+	}
+}
+
+// TestApplyStatuses_Bulk drives the set-wise status path: statuses land, an
+// unchanged price is confirmed without a new version, a changed price versions,
+// a withdrawn price closes the open version, and unknown refill points are
+// skipped without failing the batch.
+func TestApplyStatuses_Bulk(t *testing.T) {
+	ctx := context.Background()
+	st := setup(t)
+	e := NewEngine(st, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	if _, _, err := e.IngestMobilithekPush(ctx, []byte(mobTablePush)); err != nil {
+		t.Fatal(err)
+	}
+	const cpo = "mob-gpjouleconnect"
+	conns, err := st.ChargersForEVSE(ctx, cpo, "cp-1")
+	if err != nil || len(conns) != 1 {
+		t.Fatalf("ChargersForEVSE = %d (%v)", len(conns), err)
+	}
+	id := conns[0].ID
+	var comps string
+	if err := st.Pool.QueryRow(ctx,
+		`SELECT price_components::text FROM tariff_version WHERE charger_id=$1 AND observed_to IS NULL`, id).Scan(&comps); err != nil {
+		t.Fatal(err)
+	}
+	var same model.Tariff
+	if err := json.Unmarshal([]byte(comps), &same); err != nil {
+		t.Fatal(err)
+	}
+	status := func() string {
+		var s string
+		if err := st.Pool.QueryRow(ctx, `SELECT status FROM charger_status WHERE charger_id=$1`, id).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+
+	// Unchanged price: confirmed, not versioned.
+	if _, err := st.Pool.Exec(ctx,
+		`UPDATE tariff_version SET last_confirmed_at = now() - interval '1 day' WHERE charger_id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := versionCounts(t, ctx, e, id)
+	n := e.applyStatuses(ctx, cpo, []datex.AFIRStatusUpdate{
+		{EVSEUID: "cp-1", Status: "CHARGING", Tariff: &same},
+		{EVSEUID: "no-such-point", Status: "AVAILABLE"},
+	})
+	if n != 1 || status() != "CHARGING" {
+		t.Fatalf("n=%d status=%q; want 1 / CHARGING", n, status())
+	}
+	if total, _ := versionCounts(t, ctx, e, id); total != before {
+		t.Fatalf("unchanged price opened %d version(s)", total-before)
+	}
+	var fresh bool
+	if err := st.Pool.QueryRow(ctx,
+		`SELECT last_confirmed_at > now() - interval '1 minute' FROM tariff_version WHERE charger_id=$1 AND observed_to IS NULL`, id).Scan(&fresh); err != nil || !fresh {
+		t.Fatalf("unchanged price not confirmed (fresh=%v err=%v)", fresh, err)
+	}
+
+	// Changed price: a new version.
+	dearer := same
+	dearer.Elements = []model.TariffElement{{PriceComponents: []model.PriceComponent{{Type: "ENERGY", Price: 0.99}}}}
+	e.applyStatuses(ctx, cpo, []datex.AFIRStatusUpdate{{EVSEUID: "cp-1", Status: "AVAILABLE", Tariff: &dearer}})
+	if total, open := versionCounts(t, ctx, e, id); total != before+1 || open != 1 {
+		t.Fatalf("after price change total=%d open=%d; want %d / 1", total, open, before+1)
+	}
+	if status() != "AVAILABLE" {
+		t.Fatalf("status=%q; want AVAILABLE", status())
+	}
+
+	// Withdrawn price: the open version is closed.
+	e.applyStatuses(ctx, cpo, []datex.AFIRStatusUpdate{{EVSEUID: "cp-1", Status: "AVAILABLE", PriceWithdrawn: true}})
+	if _, open := versionCounts(t, ctx, e, id); open != 0 {
+		t.Fatalf("withdrawn price left %d open version(s)", open)
 	}
 }
