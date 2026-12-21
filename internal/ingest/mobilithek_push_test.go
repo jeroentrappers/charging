@@ -324,6 +324,18 @@ func TestApplyStatuses_Bulk(t *testing.T) {
 		t.Fatalf("unchanged price not confirmed (fresh=%v err=%v)", fresh, err)
 	}
 
+	// A confirmation minutes old is not rewritten on every push.
+	if _, err := st.Pool.Exec(ctx,
+		`UPDATE tariff_version SET last_confirmed_at = now() - interval '2 minutes' WHERE charger_id=$1 AND observed_to IS NULL`, id); err != nil {
+		t.Fatal(err)
+	}
+	e.applyStatuses(ctx, cpo, []datex.AFIRStatusUpdate{{EVSEUID: "cp-1", Status: "CHARGING", Tariff: &same}})
+	var untouched bool
+	if err := st.Pool.QueryRow(ctx,
+		`SELECT last_confirmed_at < now() - interval '1 minute' FROM tariff_version WHERE charger_id=$1 AND observed_to IS NULL`, id).Scan(&untouched); err != nil || !untouched {
+		t.Fatalf("recent confirmation rewritten (untouched=%v err=%v)", untouched, err)
+	}
+
 	// Changed price: a new version.
 	dearer := same
 	dearer.Elements = []model.TariffElement{{PriceComponents: []model.PriceComponent{{Type: "ENERGY", Price: 0.99}}}}

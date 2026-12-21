@@ -575,14 +575,24 @@ func (s *Store) ConfirmTariff(ctx context.Context, chargerID int64) error {
 	return err
 }
 
-// ConfirmTariffs is ConfirmTariff for many chargers in one statement.
+// confirmEvery is how stale last_confirmed_at may get before a status push that
+// re-observes the same price bumps it again. Status pushes repeat a price
+// every minute or two; rewriting the row each time produced ~10k tariff_version
+// updates a minute (dead tuples and WAL) to move a timestamp that is only read
+// as "price last seen" and judged against a 48h staleness window.
+const confirmEvery = 10 * time.Minute
+
+// ConfirmTariffs is ConfirmTariff for many chargers in one statement, skipping
+// versions confirmed within confirmEvery.
 func (s *Store) ConfirmTariffs(ctx context.Context, chargerIDs []int64) error {
 	if len(chargerIDs) == 0 {
 		return nil
 	}
 	_, err := s.Pool.Exec(ctx,
-		`UPDATE tariff_version SET last_confirmed_at = now() WHERE charger_id = ANY($1) AND observed_to IS NULL`,
-		chargerIDs)
+		`UPDATE tariff_version SET last_confirmed_at = now()
+		 WHERE charger_id = ANY($1) AND observed_to IS NULL
+		   AND (last_confirmed_at IS NULL OR last_confirmed_at < now() - $2::interval)`,
+		chargerIDs, confirmEvery)
 	return err
 }
 
