@@ -242,7 +242,7 @@ func Seeds() []store.CPO {
 			OCPIBaseURL: "https://afir.digitraffic.fi/api/charging-network/v1",
 			SourceType:  "fintraffic",
 			Country:     "FI",
-			PollCron:    "0 4 * * *",    // daily price refresh
+			PollCron:    "7 * * * *",    // hourly: operators (eParking) publish new tariffs through the day; a pass is 3 requests
 			StatusCron:  "*/10 * * * *", // availability: snapshots regenerate every minute; 10 min is plenty
 			Enabled:     true,           // open data, no key required
 		},
