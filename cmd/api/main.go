@@ -48,6 +48,7 @@ type server struct {
 	exportDir         string
 	apiBasePath       string
 	engine            *ingest.Engine
+	spoolEngine       *ingest.Engine // drains the Mobilithek push spool; own pool without synchronous commit
 	live              *liveService
 	exportSnap        *export.Snapshotter // nil unless the bulk export is enabled
 	reportLimiter     *ipLimiter
@@ -124,12 +125,28 @@ func main() {
 	// Durable Mobilithek push queue: the webhook enqueues to mobilithekSpoolDir;
 	// these workers drain it into the DB, decoupled from the broker.
 	if s.mobilithekSpoolDir != "" {
-		s.engine.OnSpoolStats = metrics.SpoolStats // /metrics gauges
-		if s.mobilithekCaptureDir != "" {
-			s.engine.TableArchiveDir = s.mobilithekCaptureDir + "/tables" // debug: latest table per source
+		// The drain writes a status row (and a price confirmation) per charge
+		// point, each its own commit, and pushes from one operator are applied
+		// one at a time, so it spent most of its time waiting for WAL flushes.
+		// Like the ingest process it gets a pool without that wait: every push
+		// is superseded by the next one within minutes, so losing the last
+		// fraction of a second of commits in a database crash costs nothing.
+		// The rest of the API keeps synchronous commits for user reports.
+		spoolSt, err := store.NewWithCredentials(context.Background(), cfg.DatabaseURL, cfg.DBCredentialsFile,
+			store.WithRuntimeParam("synchronous_commit", "off"))
+		if err != nil {
+			log.Error("connect db (spool)", "err", err)
+			os.Exit(1)
 		}
-		// Autoscale between 1 and mobilithekWorkers based on backlog.
-		s.engine.RunSpoolWorkers(context.Background(), s.mobilithekSpoolDir, 1, s.mobilithekWorkers)
+		defer spoolSt.Close()
+		s.spoolEngine = ingest.NewEngine(spoolSt, log)
+		s.spoolEngine.FX = s.fx
+		s.spoolEngine.Vehicle = s.vehicle
+		s.spoolEngine.OnSpoolStats = metrics.SpoolStats // /metrics gauges
+		if s.mobilithekCaptureDir != "" {
+			s.spoolEngine.TableArchiveDir = s.mobilithekCaptureDir + "/tables" // debug: latest table per source
+		}
+		s.spoolEngine.RunSpoolWorkers(context.Background(), s.mobilithekSpoolDir, 1, s.mobilithekWorkers)
 	}
 
 	// On-demand live status: build a Monta client if creds are available (DB
