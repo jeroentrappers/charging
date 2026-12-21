@@ -211,7 +211,7 @@ func Seeds() []store.CPO {
 			Country:     "ES",
 			PollCron:    "0 4 * * *",  // daily, matching the publisher's 24h cadence
 			StatusCron:  "30 4 * * *", // no live status in this publication; offset so the two passes don't fetch the 85 MB file at once
-			Enabled:     true,          // open data, no key required
+			Enabled:     true,         // open data, no key required
 		},
 		{
 			// 🇵🇹 PT Mobi.E — Portugal's single national charging network, published
@@ -306,7 +306,7 @@ func Seeds() []store.CPO {
 			Country:     "CH",
 			PollCron:    "0 */6 * * *", // locations + tariffs (SFOE refreshes them a few times a day)
 			StatusCron:  "*/5 * * * *", // status stream since the last pass (one small request)
-			Enabled:     true,           // open data, no key required
+			Enabled:     true,          // open data, no key required
 		},
 		{
 			// 🇧🇪 Group Indigo (parking operator) — open static DATEX II (schema 3)
