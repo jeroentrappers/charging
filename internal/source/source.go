@@ -277,9 +277,9 @@ func Seeds() []store.CPO {
 			// the point payload, so availability cannot be refreshed any cheaper.
 			// Hence a daily price pass with a modest 4 concurrent requests: E-Control
 			// publishes no rate limit, and until they tell us one, restraint beats
-			// being cut off. Availability instead tiles the /search endpoint (the
-			// 100 stations nearest a point, points included): ~1,100 requests a
-			// pass, so it runs every 20 minutes — see internal/econtrol/search.go.
+			// being cut off. Availability reads the register's DATEX II status
+			// publication (every point's live status in one ~92 MB request) over
+			// points read by tiling /search every 3 hours — internal/econtrol.
 			// The key is sent as an "Apikey" header AND validated against the
 			// request's Referer domain — see internal/econtrol.
 			ID:          "at-econtrol",
@@ -289,7 +289,7 @@ func Seeds() []store.CPO {
 			TokenEnv:    "ECONTROL_APIKEY",
 			Country:     "AT",
 			PollCron:    "0 4 * * *",    // daily price refresh (re-walks the whole tree)
-			StatusCron:  "*/20 * * * *", // tiled search, ~1,100 requests a pass
+			StatusCron:  "*/10 * * * *", // one DATEX II status request a pass
 			Enabled:     true,           // polled once ECONTROL_APIKEY is set
 		},
 		{

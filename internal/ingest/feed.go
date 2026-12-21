@@ -695,18 +695,68 @@ type econtrolTreeEntry struct {
 	stations []econtrol.Station
 }
 
-// Availability reads the points through tiled searches where the country is
-// supported (~1,100 requests instead of ~15,800), else walks the register.
+// Availability overlays the DATEX II status publication (one ~92 MB request)
+// onto the points last read through tiled search (~1,100 requests), which are
+// reused for econtrolPointsTTL. If the publication cannot be read, the search
+// result's own statuses are used. Countries search cannot tile walk the
+// register.
 func (f econtrolFeed) Availability(ctx context.Context) ([]model.Connector, error) {
-	if econtrol.CanSearch(f.country) {
+	if !econtrol.CanSearch(f.country) {
+		conns, _, err := f.load(ctx, false)
+		return conns, err
+	}
+	key := f.client.Base + "|" + f.country
+	econtrolPointsMu.Lock()
+	e, ok := econtrolPointsCache[key]
+	econtrolPointsMu.Unlock()
+	searched := false
+	if !ok || time.Since(e.fetched) > econtrolPointsTTL {
 		conns, _, err := f.client.SearchPoints(ctx, f.cpoID, f.country)
 		if err != nil {
 			return nil, fmt.Errorf("econtrol search %s: %w", f.cpoID, err)
 		}
-		return conns, nil
+		e = econtrolPointsEntry{fetched: time.Now(), conns: conns}
+		econtrolPointsMu.Lock()
+		econtrolPointsCache[key] = e
+		econtrolPointsMu.Unlock()
+		searched = true
 	}
-	conns, _, err := f.load(ctx, false)
-	return conns, err
+	conns := append([]model.Connector(nil), e.conns...)
+	statuses, err := f.client.DatexStatuses(ctx)
+	if err != nil {
+		if searched {
+			slog.Warn("econtrol datex status unavailable, using search statuses", "cpo", f.cpoID, "err", err)
+			return conns, nil
+		}
+		// Cached statuses are stale by now: read them fresh through search.
+		slog.Warn("econtrol datex status unavailable, searching instead", "cpo", f.cpoID, "err", err)
+		fresh, _, serr := f.client.SearchPoints(ctx, f.cpoID, f.country)
+		if serr != nil {
+			return nil, fmt.Errorf("econtrol %s: datex: %v; search: %w", f.cpoID, err, serr)
+		}
+		return fresh, nil
+	}
+	for i := range conns {
+		if st, ok := statuses[conns[i].EVSEUID]; ok {
+			conns[i].EVSEStatus = st
+		}
+	}
+	return conns, nil
+}
+
+// econtrolPointsTTL is how long the points read through search serve as the
+// identity base for the DATEX status overlay. Sites, plugs and power change
+// rarely; the daily price pass walks the whole register anyway.
+const econtrolPointsTTL = 3 * time.Hour
+
+var (
+	econtrolPointsMu    sync.Mutex
+	econtrolPointsCache = map[string]econtrolPointsEntry{}
+)
+
+type econtrolPointsEntry struct {
+	fetched time.Time
+	conns   []model.Connector
 }
 
 func (f econtrolFeed) Full(ctx context.Context) ([]model.Connector, map[string]model.Tariff, error) {
