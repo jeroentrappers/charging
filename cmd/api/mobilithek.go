@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -91,6 +93,14 @@ type statusRecorder struct {
 }
 
 func (sr *statusRecorder) WriteHeader(c int) { sr.status = c; sr.ResponseWriter.WriteHeader(c) }
+
+// Unwrap and Hijack let the wrapped writer's capabilities through, so a
+// websocket upgrade (/live) still works behind the analytics middleware.
+func (sr *statusRecorder) Unwrap() http.ResponseWriter { return sr.ResponseWriter }
+
+func (sr *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return http.NewResponseController(sr.ResponseWriter).Hijack()
+}
 
 // logMobilithekRequest records EVERY request to the push endpoint — POST pushes,
 // HEAD reachability probes, bad-token attempts, all of it — as one JSON line in

@@ -20,6 +20,24 @@ server {
     # re-mounted on the API port.
     location = /api/metrics { return 404; }
 
+    # Live availability websocket (internal/live): needs the upgrade headers and
+    # a read timeout above the server's 30 s ping interval. The rate limit only
+    # sees the connection attempts, which caps reconnect storms.
+    location = /api/live {
+        limit_req zone=charging_api burst=20 nodelay;
+        limit_req_status 429;
+        proxy_pass http://127.0.0.1:{{ api_loopback_port }}/live;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade           $http_upgrade;
+        proxy_set_header Connection        "upgrade";
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
+    }
+
     location /api/ {
         # Per-IP rate limit (zone defined in conf.d/10-charging-ratelimit.conf).
         # The authenticated Mobilithek push feed is exempted there via an empty
@@ -76,6 +94,24 @@ server {
     access_log /var/log/nginx/charging.access.log charging_combined;
 
     location = /api/metrics { return 404; }
+
+    # Live availability websocket (internal/live): needs the upgrade headers and
+    # a read timeout above the server's 30 s ping interval. The rate limit only
+    # sees the connection attempts, which caps reconnect storms.
+    location = /api/live {
+        limit_req zone=charging_api burst=20 nodelay;
+        limit_req_status 429;
+        proxy_pass http://127.0.0.1:{{ api_loopback_port }}/live;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade           $http_upgrade;
+        proxy_set_header Connection        "upgrade";
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
+    }
 
     location /api/ {
         limit_req zone=charging_api burst=20 nodelay;

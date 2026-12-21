@@ -10,8 +10,10 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	livehub "github.com/appmire/charging/internal/live"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -49,6 +51,7 @@ type server struct {
 	apiBasePath       string
 	engine            *ingest.Engine
 	spoolEngine       *ingest.Engine // drains the Mobilithek push spool; own pool without synchronous commit
+	liveHub           *livehub.Hub   // websocket availability updates (/live)
 	live              *liveService
 	exportSnap        *export.Snapshotter // nil unless the bulk export is enabled
 	reportLimiter     *ipLimiter
@@ -160,6 +163,13 @@ func main() {
 		}
 	}
 	s.live = newLiveService(montaClient, s.vehicle, log, s.engine)
+
+	// Live availability over a websocket: open pages watch the chargers they
+	// show and get changes pushed within liveTick, instead of only on reload.
+	s.liveHub = livehub.NewHub(func(ctx context.Context, ids []int64) ([]store.LiveState, error) {
+		return st.LiveStates(ctx, ids, s.staleAfter)
+	}, liveTick, log)
+	go s.liveHub.Run(context.Background())
 	// Public report submissions: per-IP token bucket (burst then ~1 / 3s).
 	s.reportLimiter = newIPLimiter(3*time.Second, 8)
 	// DATEX subscription registration is heavier (it makes an outbound
@@ -238,6 +248,11 @@ func (s *server) routes(corsOrigins string) http.Handler {
 
 	// Operational endpoints — deliberately outside the API contract.
 	r.Get("/healthz", s.health)
+	// Websocket for live availability; outside /chargers so the query deadline
+	// (queryDeadline) never cuts a long-lived connection.
+	if s.liveHub != nil {
+		r.Get("/live", s.liveHub.Handler(liveOriginPatterns(corsOrigins)))
+	}
 	r.Get("/readyz", s.ready)
 	r.Get("/status", s.statusJSON)                   // per-source health/staleness/availability (JSON; rendered by the web /status page)
 	r.Get("/fx", s.serveFX)                          // ECB reference rates, so the client can price non-euro tariffs
@@ -565,6 +580,29 @@ func scalarDocs(basePath string) http.HandlerFunc {
 // request context, so when the deadline passes they are cancelled instead of
 // holding a database core for minutes after the client has given up.
 const chargerQueryTimeout = 30 * time.Second
+
+// liveTick is how often the live hub re-reads the watched chargers.
+const liveTick = 5 * time.Second
+
+// liveOriginPatterns turns CORS_ORIGINS into the websocket's allowed Origin
+// hosts (same-origin is always allowed). The data is public and read-only, so
+// "*" allows any origin, as CORS does.
+func liveOriginPatterns(corsOrigins string) []string {
+	var out []string
+	for _, o := range strings.Split(corsOrigins, ",") {
+		o = strings.TrimSpace(o)
+		if o == "" {
+			continue
+		}
+		if o == "*" {
+			return []string{"*"}
+		}
+		if u, err := url.Parse(o); err == nil && u.Host != "" {
+			out = append(out, u.Host)
+		}
+	}
+	return out
+}
 
 // queryDeadline puts a deadline on GET /chargers... requests. Other routes are
 // left alone: admin and export work legitimately runs longer.

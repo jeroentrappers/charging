@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api, type Charger, type ClusterMember, type RouteGeometry } from './api'
 import { MapView } from './MapView'
+import { applyLive, liveFeed } from './live'
 import { rankChargers } from './pricing'
 import { type Place } from './geocode'
 import type { NavState } from './url'
@@ -135,6 +136,28 @@ export function FindPage(props: {
     }, 300)
     return () => clearTimeout(handle)
   }, [oLat, oLon, radius, props.filters, tripTo])
+
+  // Live availability: watch the candidate pool (and an open detail that isn't
+  // in it) and patch statuses in place as the server pushes changes. Re-sends
+  // the watch list only when the set of ids changes, not on every patch.
+  const detailId = detailCharger?.id
+  const watchKey = useMemo(() => {
+    const ids = raw.map((c) => c.id)
+    if (detailId != null && !ids.includes(detailId)) ids.push(detailId)
+    return ids.join(',')
+  }, [raw, detailId])
+  useEffect(() => {
+    liveFeed.watch(watchKey ? watchKey.split(',').map(Number) : [])
+  }, [watchKey])
+  useEffect(() => () => liveFeed.watch([]), [])
+  useEffect(
+    () =>
+      liveFeed.subscribe((updates) => {
+        setRaw((prev) => applyLive(prev, updates))
+        setDetailCharger((prev) => (prev ? applyLive([prev], updates)[0] : prev))
+      }),
+    [],
+  )
 
   // Price + detour + rank entirely on the client; re-ranks instantly when the
   // car / charging profile / detour settings change (no network round-trip).

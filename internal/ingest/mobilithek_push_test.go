@@ -431,3 +431,28 @@ func TestStatusFreshUntil(t *testing.T) {
 		}
 	}
 }
+
+// LiveStates (the websocket hub's read) reports the same availability and
+// freshness as the charger endpoints, and skips unknown ids.
+func TestLiveStates(t *testing.T) {
+	ctx := context.Background()
+	st := setup(t)
+	e := NewEngine(st, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	if _, _, err := e.IngestMobilithekPush(ctx, []byte(mobTablePush)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.IngestMobilithekPush(ctx, []byte(mobStatusPushAvailable)); err != nil {
+		t.Fatal(err)
+	}
+	conns, err := st.ChargersForEVSE(ctx, "mob-gpjouleconnect", "cp-1")
+	if err != nil || len(conns) != 1 {
+		t.Fatalf("ChargersForEVSE = %d (%v)", len(conns), err)
+	}
+	got, err := st.LiveStates(ctx, []int64{conns[0].ID, 987654321}, 15*time.Minute)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("LiveStates = %v (%v); want one state", got, err)
+	}
+	if l := got[0]; l.ID != conns[0].ID || l.AvailableCount != 1 || l.Stale || l.UpdatedAt == nil {
+		t.Fatalf("state = %+v; want available, fresh, with a timestamp", l)
+	}
+}

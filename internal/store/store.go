@@ -84,6 +84,42 @@ func freshSQL(param string) string {
 		OR p.status_fresh_until > now()), false))`, param)
 }
 
+// LiveState is the availability of one charger as the UI shows it: the same
+// fields (and the same freshness rule) as the charger endpoints.
+type LiveState struct {
+	ID             int64      `json:"id"`
+	AvailableCount int        `json:"available_count"`
+	UpdatedAt      *time.Time `json:"status_updated_at"`
+	Stale          bool       `json:"availability_stale"`
+}
+
+// LiveStates reads the current availability of the given chargers (missing or
+// retired ids are left out), for the live-update hub.
+func (s *Store) LiveStates(ctx context.Context, ids []int64, staleAfter time.Duration) ([]LiveState, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := s.Pool.Query(ctx, fmt.Sprintf(`
+		SELECT c.id, COALESCE(st.available_count,0), st.updated_at, (NOT %s)
+		FROM charger c
+		LEFT JOIN charger_status st ON st.charger_id = c.id
+		LEFT JOIN cpo p ON p.id = c.cpo_id
+		WHERE c.id = ANY($1) AND NOT c.retired`, freshSQL("$2")), ids, staleAfter.Seconds())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]LiveState, 0, len(ids))
+	for rows.Next() {
+		var l LiveState
+		if err := rows.Scan(&l.ID, &l.AvailableCount, &l.UpdatedAt, &l.Stale); err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
 // MarkStatusFresh records a successful status poll: the source's statuses count
 // as current until the given time (see freshSQL).
 func (s *Store) MarkStatusFresh(ctx context.Context, cpoID string, until time.Time) error {
