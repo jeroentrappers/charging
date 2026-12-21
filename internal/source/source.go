@@ -157,7 +157,7 @@ func Seeds() []store.CPO {
 			SourceType:  "ocpi_file_gz",
 			Country:     "NL",
 			PollCron:    "0 4 * * *", // daily price refresh
-			StatusCron:  "0 * * * *", // hourly availability — cheap now: the engine diffs the feed and only writes connectors that changed
+			StatusCron:  "*/5 * * * *", // NDW rewrites the file every minute; the engine writes only connectors that changed
 			Enabled:     true,        // open data, no key required
 		},
 		{
@@ -293,18 +293,19 @@ func Seeds() []store.CPO {
 			Enabled:     true,           // polled once ECONTROL_APIKEY is set
 		},
 		{
-			// 🇨🇭 CH SFOE ich-tanke-strom — the Swiss federal charging register.
-			// Switzerland is outside AFIR, so this is OICP (Hubject) JSON rather
-			// than DATEX II/OCPI: ~19,100 EVSEs of which ~14,400 are publicly
-			// accessible (restricted-access points are dropped), with LIVE STATUS
-			// and NO price. Open, no key; licence O-By-Ask (attribution).
+			// 🇨🇭 CH SFOE ich-tanke-strom (recharge-my-car.ch) — the Swiss federal
+			// charging register, via its OCPI-based read API (it replaced the OICP
+			// files on data.geo.admin.ch in December 2026). ~12,000 EVSEs with
+			// LIVE STATUS (an incremental status stream) and PRICES (net + VAT).
+			// Open, no key, 2000 req / 5 min per IP. Commercial use needs SFOE's
+			// permission; attribution required. See internal/sfoe.
 			ID:          "ch-sfoe",
 			Name:        "SFOE ich-tanke-strom (CH)",
-			OCPIBaseURL: "https://data.geo.admin.ch/ch.bfe.ladestellen-elektromobilitaet/data/ch.bfe.ladestellen-elektromobilitaet.json|https://data.geo.admin.ch/ch.bfe.ladestellen-elektromobilitaet/status/ch.bfe.ladestellen-elektromobilitaet.json",
-			SourceType:  "oicp",
+			OCPIBaseURL: "https://api.emobility-prod.prometheon.bfe.admin.ch/ocpi/",
+			SourceType:  "sfoe",
 			Country:     "CH",
-			PollCron:    "0 5 * * *",    // daily identity refresh (no price to poll)
-			StatusCron:  "*/15 * * * *", // availability every 15 min (1.2 MB + 0.2 MB)
+			PollCron:    "0 */6 * * *", // locations + tariffs (SFOE refreshes them a few times a day)
+			StatusCron:  "*/5 * * * *", // status stream since the last pass (one small request)
 			Enabled:     true,           // open data, no key required
 		},
 		{
@@ -346,7 +347,7 @@ func Seeds() []store.CPO {
 			TokenEnv:    "ECOMOVEMENT_TOKEN",
 			Country:     "BE",
 			PollCron:    "0 5 * * *", // daily price refresh
-			StatusCron:  "0 * * * *", // hourly availability — a pass is the whole feed
+			StatusCron:  "*/5 * * * *", // generated on request; a pass (~30 pages) takes ~30 s
 			Enabled:     true,        // polled once ECOMOVEMENT_TOKEN (or the DB token) is set
 		},
 	}

@@ -24,6 +24,7 @@ import (
 	"github.com/appmire/charging/internal/normalize"
 	"github.com/appmire/charging/internal/ocpi"
 	"github.com/appmire/charging/internal/oicp"
+	"github.com/appmire/charging/internal/sfoe"
 	"github.com/appmire/charging/internal/source"
 )
 
@@ -75,7 +76,12 @@ func feedFor(src source.Source) feed {
 		return locFeed{cpoID: src.CPO.ID, url: src.CPO.OCPIBaseURL, token: src.Token, fetch: ecomovement.Fetch}
 	case "oicp":
 		// CH SFOE ich-tanke-strom: OICP JSON pair "<data>|<status>", open.
+		// Retired by SFOE in December 2026 (files now empty); see "sfoe".
 		return locFeed{cpoID: src.CPO.ID, url: src.CPO.OCPIBaseURL, token: src.Token, fetch: oicp.Fetch}
+	case "sfoe":
+		// CH SFOE ich-tanke-strom OCPI read API: locations + tariffs (net + VAT)
+		// + a status stream, read incrementally (see internal/sfoe).
+		return sfoeFeed{cpoID: src.CPO.ID, f: sfoe.For(src.CPO.OCPIBaseURL)}
 	case "fintraffic":
 		// FI Fintraffic AFIR: OCPI-shaped JSON (locations + statuses + tariffs).
 		return fintrafficFeed{cpoID: src.CPO.ID, client: fintraffic.New(src.CPO.OCPIBaseURL)}
@@ -390,6 +396,19 @@ func (f fileFeed) Full(ctx context.Context) ([]model.Connector, map[string]model
 // These national registries carry locations + power + plug but NO price and NO
 // live status, so they share one adapter parameterised by a fetch function with
 // the datex signature. Availability == Full (minus the always-empty tariffs).
+
+type sfoeFeed struct {
+	cpoID string
+	f     *sfoe.Feed
+}
+
+func (f sfoeFeed) Availability(ctx context.Context) ([]model.Connector, error) {
+	return f.f.Availability(ctx, f.cpoID)
+}
+
+func (f sfoeFeed) Full(ctx context.Context) ([]model.Connector, map[string]model.Tariff, error) {
+	return f.f.Full(ctx, f.cpoID)
+}
 
 type locFeed struct {
 	cpoID string

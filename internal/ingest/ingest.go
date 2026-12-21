@@ -364,7 +364,7 @@ func (e *Engine) RunPrices(ctx context.Context, src source.Source) error {
 // Monta renumbered in 2026-07 stayed live next to their new ids.
 func fullSnapshotSource(t string) bool {
 	switch t {
-	case "ocpi", "ocpi_file", "ocpi_file_gz", "datex", "datex_afir", "bnetza", "irve", "antwerpen", "oicp", "fintraffic", "eipa", "econtrol", "ecomovement", "monta":
+	case "ocpi", "ocpi_file", "ocpi_file_gz", "datex", "datex_afir", "bnetza", "irve", "antwerpen", "oicp", "sfoe", "fintraffic", "eipa", "econtrol", "ecomovement", "monta":
 		return true
 	default:
 		return false
