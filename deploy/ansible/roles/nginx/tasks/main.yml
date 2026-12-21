@@ -24,6 +24,13 @@
     mode: "0644"
   notify: reload nginx
 
+- name: Render charging access-log format (masks the push token)
+  ansible.builtin.template:
+    src: charging-log.conf.j2
+    dest: /etc/nginx/conf.d/10-charging-log.conf
+    mode: "0644"
+  notify: reload nginx
+
 - name: Does a TLS cert already exist?
   ansible.builtin.stat:
     path: "/etc/letsencrypt/live/{{ charging_domain }}/fullchain.pem"

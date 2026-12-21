@@ -1,0 +1,15 @@
+# Managed by Ansible (nginx role). Access-log format for the charging vhost,
+# defined in the http context so the vhost's `access_log` can reference it.
+#
+# The Mobilithek push callback authenticates with a shared secret in the query
+# string (?token=…). The stock `combined` format logs $request verbatim, which
+# wrote that secret into every push line. This is `combined` with the token
+# value replaced, so the layout stays COMBINED for GoAccess.
+map $request $charging_log_request {
+    default                                                $request;
+    "~^(?<charging_log_pre>.*[?&]token=)[^&\x20]*(?<charging_log_post>.*)$" "${charging_log_pre}REDACTED${charging_log_post}";
+}
+
+log_format charging_combined '$remote_addr - $remote_user [$time_local] '
+                             '"$charging_log_request" $status $body_bytes_sent '
+                             '"$http_referer" "$http_user_agent"';
