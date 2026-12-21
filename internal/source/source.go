@@ -156,9 +156,9 @@ func Seeds() []store.CPO {
 			OCPIVersion: "2.2.1",
 			SourceType:  "ocpi_file_gz",
 			Country:     "NL",
-			PollCron:    "35 * * * *", // hourly: ~60 tariffs change an hour; a pass is ~25 s
+			PollCron:    "35 * * * *",  // hourly: ~60 tariffs change an hour; a pass is ~25 s
 			StatusCron:  "*/5 * * * *", // NDW rewrites the file every minute; the engine writes only connectors that changed
-			Enabled:     true,        // open data, no key required
+			Enabled:     true,          // open data, no key required
 		},
 		{
 			// 🇩🇪 DE Bundesnetzagentur Ladesäulenregister — official national
@@ -211,7 +211,7 @@ func Seeds() []store.CPO {
 			Country:     "ES",
 			PollCron:    "0 4 * * *",  // daily, matching the publisher's 24h cadence
 			StatusCron:  "30 4 * * *", // no live status in this publication; offset so the two passes don't fetch the 85 MB file at once
-			Enabled:     true,        // open data, no key required
+			Enabled:     true,          // open data, no key required
 		},
 		{
 			// 🇵🇹 PT Mobi.E — Portugal's single national charging network, published
