@@ -109,8 +109,8 @@ func firstNonSpace(b []byte) byte {
 const spoolBatch = 500
 
 // RunSpoolWorkers starts the drainer: a single scanner batch-claims the oldest
-// incoming files into processing/ and hands them to a fixed pool of maxW workers
-// over a channel. Idle workers just block on the channel (cheap), so there's no
+// incoming files into processing/ whenever one of a fixed pool of maxW workers
+// is free, and hands the batch to it. Idle workers just block (cheap), so there's no
 // autoscaling to do. Per-CPO locking (mobLocks) still lets different operators
 // ingest in parallel. minW is accepted for signature compatibility and ignored.
 func (e *Engine) RunSpoolWorkers(ctx context.Context, dir string, minW, maxW int) {
@@ -125,10 +125,10 @@ func (e *Engine) RunSpoolWorkers(ctx context.Context, dir string, minW, maxW int
 	}
 	e.recoverProcessing(dir) // re-queue anything a previous crash left mid-flight
 
-	work := make(chan []string, 2*maxW)
-	go e.spoolScanner(ctx, dir, work)
+	ready, work := make(chan struct{}), make(chan []string)
+	go e.spoolScanner(ctx, dir, ready, work)
 	for i := 0; i < maxW; i++ {
-		go e.spoolWorker(ctx, dir, work)
+		go e.spoolWorker(ctx, dir, ready, work)
 	}
 	if e.OnSpoolStats != nil {
 		go e.spoolStats(ctx, dir, maxW)
@@ -137,29 +137,37 @@ func (e *Engine) RunSpoolWorkers(ctx context.Context, dir string, minW, maxW int
 }
 
 // spoolScanner claims a batch of the oldest incoming files (rename into
-// processing/) and hands the whole batch to a worker, which ingests them
-// coalesced per CPO. Feeding blocks when the channel is full — natural
-// backpressure that bounds how many files sit in processing/. It re-scans only
-// after a batch is fed (or a short wait when idle), amortizing the O(n) scan.
-func (e *Engine) spoolScanner(ctx context.Context, dir string, work chan<- []string) {
+// processing/) only once a worker has signalled on ready that it is free, and
+// hands the batch straight to that worker, which ingests it coalesced per CPO.
+// Claiming at hand-off time, not ahead of it, keeps two things true under a
+// backlog: the waiting files stay in incoming/ (so the backlog gauge counts
+// them), and each batch takes everything that piled up while the workers were
+// busy, so "newest status per charge point wins" folds away more redundant
+// pushes. processing/ only ever holds batches that a worker is applying. One
+// ReadDir + sort per batch amortizes the O(n) scan.
+func (e *Engine) spoolScanner(ctx context.Context, dir string, ready <-chan struct{}, work chan<- []string) {
 	inc, proc := spoolSub(dir, "incoming"), spoolSub(dir, "processing")
 	for {
-		if ctx.Err() != nil {
+		select {
+		case <-ctx.Done():
 			return
+		case <-ready:
 		}
 		var batch []string
-		for _, n := range listOldest(inc, spoolBatch) {
-			if os.Rename(filepath.Join(inc, n), filepath.Join(proc, n)) == nil {
-				batch = append(batch, n)
+		for len(batch) == 0 {
+			for _, n := range listOldest(inc, spoolBatch) {
+				if os.Rename(filepath.Join(inc, n), filepath.Join(proc, n)) == nil {
+					batch = append(batch, n)
+				}
 			}
-		}
-		if len(batch) == 0 { // backlog empty — wait before re-scanning
-			select {
+			if len(batch) > 0 {
+				break
+			}
+			select { // backlog empty — wait before re-scanning
 			case <-ctx.Done():
 				return
 			case <-time.After(time.Second):
 			}
-			continue
 		}
 		select {
 		case work <- batch:
@@ -214,11 +222,17 @@ func (e *Engine) recoverProcessing(dir string) {
 	}
 }
 
-// spoolWorker processes claimed batches (files already in processing/) delivered
-// by the scanner, coalescing per CPO (see processSpoolBatch).
-func (e *Engine) spoolWorker(ctx context.Context, dir string, work <-chan []string) {
+// spoolWorker announces on ready that it is free, then processes the batch the
+// scanner claims for it (files already in processing/), coalescing per CPO (see
+// processSpoolBatch).
+func (e *Engine) spoolWorker(ctx context.Context, dir string, ready chan<- struct{}, work <-chan []string) {
 	proc, failed := spoolSub(dir, "processing"), spoolSub(dir, "failed")
 	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ready <- struct{}{}:
+		}
 		select {
 		case <-ctx.Done():
 			return
