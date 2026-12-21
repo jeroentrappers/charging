@@ -222,8 +222,36 @@ func (e *Engine) RunAvailability(ctx context.Context, src source.Source) error {
 			changed++
 		}
 		e.storeSigs(cacheKey, next)
+		if until, ok := statusFreshUntil(src.CPO.StatusCron, time.Now()); ok && len(conns) > 0 {
+			if err := e.Store.MarkStatusFresh(ctx, src.CPO.ID, until); err != nil {
+				e.Log.Error("mark status fresh", "cpo", src.CPO.ID, "err", err)
+			}
+		}
 		return len(conns), changed, nil
 	})
+}
+
+// Status heartbeat for polled sources. A poll writes only the statuses that
+// changed, so a successful poll of a live feed also vouches for every status it
+// left alone. It vouches for twice the poll interval (one missed or slow poll
+// is tolerated), never less than minStatusWindow. Sources polled less often than
+// maxLivePollInterval are not live feeds — a daily register or an hourly dump —
+// and get no heartbeat, so their statuses age out as before.
+const (
+	minStatusWindow     = 15 * time.Minute
+	maxLivePollInterval = 30 * time.Minute
+)
+
+func statusFreshUntil(statusCron string, now time.Time) (time.Time, bool) {
+	iv := CronInterval(statusCron)
+	if iv <= 0 || iv > maxLivePollInterval {
+		return time.Time{}, false
+	}
+	w := 2 * iv
+	if w < minStatusWindow {
+		w = minStatusWindow
+	}
+	return now.Add(w), true
 }
 
 // RunPrices runs a full pass: refresh identity/availability and apply tariff

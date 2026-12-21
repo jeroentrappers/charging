@@ -67,6 +67,30 @@ func WithRuntimeParam(name, value string) Option {
 
 func (s *Store) Close() { s.Pool.Close() }
 
+// freshSQL is the SQL test for "this charger's availability is current", with
+// the staleness window in seconds as the given parameter (e.g. "$8"). Needs the
+// charger_status row as st and the cpo row as p. A status is current when
+// staleness is disabled (window <= 0), or it is a real reading (not empty or
+// UNKNOWN, which carry no availability) and either
+//   - the charger's own status row was written within the window,
+//   - its source pushed within the window (delta push feeds only send changes), or
+//   - its source's last successful status poll still vouches for it
+//     (status_fresh_until; polls also write only what changed).
+func freshSQL(param string) string {
+	// COALESCE: a source with no push or poll heartbeat yields NULL, not false.
+	return fmt.Sprintf(`(%[1]s <= 0 OR COALESCE(st.updated_at IS NOT NULL AND st.status NOT IN ('', 'UNKNOWN') AND (
+		st.updated_at > now() - make_interval(secs => %[1]s)
+		OR p.last_push_at > now() - make_interval(secs => %[1]s)
+		OR p.status_fresh_until > now()), false))`, param)
+}
+
+// MarkStatusFresh records a successful status poll: the source's statuses count
+// as current until the given time (see freshSQL).
+func (s *Store) MarkStatusFresh(ctx context.Context, cpoID string, until time.Time) error {
+	_, err := s.Pool.Exec(ctx, `UPDATE cpo SET status_fresh_until=$2 WHERE id=$1`, cpoID, until)
+	return err
+}
+
 // ---- CPO registry ----
 
 type CPO struct {
@@ -769,11 +793,8 @@ func (s *Store) CheapestNearby(ctx context.Context, q NearbyQuery) ([]NearbyChar
 	}
 	staleSecs := q.StaleAfter.Seconds() // 0 -> staleness checks are no-ops
 
-	// A status is fresh when staleness is disabled ($8<=0), or — given we have a
-	// real reading (st.updated_at NOT NULL) — it was updated within the window OR
-	// its source pushed within the window. The source-push branch keeps chargers
-	// on delta feeds (which only push what changed) live between their own updates.
-	const freshExpr = `($8 <= 0 OR (st.updated_at IS NOT NULL AND (st.updated_at > now() - make_interval(secs => $8) OR (p.last_push_at IS NOT NULL AND p.last_push_at > now() - make_interval(secs => $8)))))`
+	// Availability freshness: see freshSQL.
+	freshExpr := freshSQL("$8")
 
 	query := fmt.Sprintf(`
 		SELECT c.id, c.cpo_id, COALESCE(c.name,''), COALESCE(c.address,''),
@@ -863,7 +884,7 @@ func (s *Store) CheapestNearby(ctx context.Context, q NearbyQuery) ([]NearbyChar
 // like CheapestNearby.
 func (s *Store) GetCharger(ctx context.Context, id int64, originLat, originLon float64, staleAfter time.Duration) (NearbyCharger, bool, error) {
 	staleSecs := staleAfter.Seconds()
-	const freshExpr = `($4 <= 0 OR (st.updated_at IS NOT NULL AND (st.updated_at > now() - make_interval(secs => $4) OR (p.last_push_at IS NOT NULL AND p.last_push_at > now() - make_interval(secs => $4)))))`
+	freshExpr := freshSQL("$4")
 	query := fmt.Sprintf(`
 		SELECT c.id, c.cpo_id, COALESCE(c.name,''), COALESCE(c.address,''),
 		       ST_Y(c.geom::geometry), ST_X(c.geom::geometry),
@@ -912,7 +933,7 @@ func (s *Store) ChargersAlongRoute(ctx context.Context, lineWKT string, bufferM 
 		q.Limit = 300
 	}
 	staleSecs := q.StaleAfter.Seconds()
-	const freshExpr = `($7 <= 0 OR (st.updated_at IS NOT NULL AND (st.updated_at > now() - make_interval(secs => $7) OR (p.last_push_at IS NOT NULL AND p.last_push_at > now() - make_interval(secs => $7)))))`
+	freshExpr := freshSQL("$7")
 	// $9 = include unpriced. When false, only chargers with a comparable price are
 	// returned (so unpriced ones never displace priced candidates within Limit).
 	query := fmt.Sprintf(`

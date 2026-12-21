@@ -353,3 +353,81 @@ func TestApplyStatuses_Bulk(t *testing.T) {
 		t.Fatalf("withdrawn price left %d open version(s)", open)
 	}
 }
+
+// A polled source writes only changed statuses, so its successful poll is the
+// heartbeat (status_fresh_until): an unchanged charger stays current until it
+// lapses. A status that carries no availability (UNKNOWN) is never current.
+func TestStatusPollHeartbeatAndUnknown(t *testing.T) {
+	ctx := context.Background()
+	st := setup(t)
+	e := NewEngine(st, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	if _, _, err := e.IngestMobilithekPush(ctx, []byte(mobTablePush)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.IngestMobilithekPush(ctx, []byte(mobStatusPushAvailable)); err != nil {
+		t.Fatal(err)
+	}
+	const cpo = "mob-gpjouleconnect"
+	// Old reading, no recent push: stale unless the poll heartbeat vouches.
+	if _, err := st.Pool.Exec(ctx, `UPDATE charger_status SET updated_at = now() - interval '40 min';
+		UPDATE cpo SET last_push_at = now() - interval '40 min'`); err != nil {
+		t.Fatal(err)
+	}
+	stale := func() bool {
+		t.Helper()
+		res, err := st.CheapestNearby(ctx, store.NearbyQuery{Lat: 54.586, Lon: 8.99, RadiusM: 2000, Limit: 5, IncludePrivate: true, StaleAfter: 15 * time.Minute})
+		if err != nil || len(res) != 1 {
+			t.Fatalf("nearby = %d (%v)", len(res), err)
+		}
+		return res[0].Stale
+	}
+	if !stale() {
+		t.Fatal("old reading without any heartbeat should be stale")
+	}
+	if err := st.MarkStatusFresh(ctx, cpo, time.Now().Add(20*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if stale() {
+		t.Error("a current poll heartbeat should keep the unchanged status fresh")
+	}
+	if _, err := st.Pool.Exec(ctx, `UPDATE charger_status SET status='UNKNOWN', updated_at=now()`); err != nil {
+		t.Fatal(err)
+	}
+	if !stale() {
+		t.Error("an UNKNOWN status carries no availability and must read as stale")
+	}
+	if _, err := st.Pool.Exec(ctx, `UPDATE charger_status SET status='AVAILABLE';
+		UPDATE cpo SET status_fresh_until = now() - interval '1 min'`); err != nil {
+		t.Fatal(err)
+	}
+	if stale() {
+		t.Error("a reading written just now is fresh on its own")
+	}
+}
+
+func TestStatusFreshUntil(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		cron string
+		want time.Duration // 0 = no heartbeat
+	}{
+		{"* * * * *", 15 * time.Minute},    // floor
+		{"*/10 * * * *", 20 * time.Minute}, // 2x interval
+		{"*/15 * * * *", 30 * time.Minute},
+		{"*/30 * * * *", 60 * time.Minute},
+		{"0 * * * *", 0},  // hourly dump: not a live feed
+		{"30 3 * * *", 0}, // daily register
+		{"not a cron", 0},
+	} {
+		until, ok := statusFreshUntil(c.cron, now)
+		if c.want == 0 {
+			if ok {
+				t.Errorf("%q: got heartbeat until %v; want none", c.cron, until)
+			}
+			continue
+		}
+		if !ok || until.Sub(now) != c.want {
+			t.Errorf("%q: got %v (ok=%v); want %v", c.cron, until.Sub(now), ok, c.want)
+		}
+	}
+}
