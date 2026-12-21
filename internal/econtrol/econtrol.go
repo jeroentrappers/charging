@@ -87,8 +87,38 @@ type pointJSON struct {
 	BlockingFeeCentMin    float64 `json:"blockingFeeCentMin"`
 	BlockingFeeFromMinute int     `json:"blockingFeeFromMinute"`
 
-	ConnectorType   []string `json:"connectorType"`
-	ElectricityType []string `json:"electricityType"` // AC_1_PHASE | AC_3_PHASE | DC
+	ConnectorType   keyList `json:"connectorType"`
+	ElectricityType keyList `json:"electricityType"` // AC_1_PHASE | AC_3_PHASE | DC
+}
+
+// keyList is a list of enum keys. The register walk sends them as strings
+// ("CTYPE2"); /search sends objects ({"key":"CTYPE2","description":…}).
+type keyList []string
+
+func (k *keyList) UnmarshalJSON(b []byte) error {
+	var raw []json.RawMessage
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	out := make(keyList, 0, len(raw))
+	for _, r := range raw {
+		var s string
+		if json.Unmarshal(r, &s) == nil {
+			out = append(out, s)
+			continue
+		}
+		var o struct {
+			Key string `json:"key"`
+		}
+		if err := json.Unmarshal(r, &o); err != nil {
+			return err
+		}
+		if o.Key != "" {
+			out = append(out, o.Key)
+		}
+	}
+	*k = out
+	return nil
 }
 
 // Station is one site plus the operator it belongs to, as needed to fetch points.

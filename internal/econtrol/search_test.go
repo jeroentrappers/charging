@@ -61,8 +61,10 @@ func TestSearchPoints_TilesPastTheCap(t *testing.T) {
 			"stationStatus": status, "label": "x", "location": map[string]any{"lat": lat, "lon": lon},
 			"points": []map[string]any{{
 				"evseId": fmt.Sprintf("AT*X*E%d", i), "status": "AVAILABLE", "capacityKw": 22.0,
-				"connectorType": []string{"TYPE_2"}, "electricityType": []string{"AC_3_PHASE"},
-				"priceCentKwh": 50.0, "location": map[string]any{"lat": lat, "lon": lon},
+				// /search sends enum lists as objects, not the walk's strings.
+				"connectorType":   []map[string]any{{"key": "CTYPE2", "description": "IEC62196-2 Type 2", "legacy": true, "consumerName": "TYPE_2_AC"}},
+				"electricityType": []string{"AC_3_PHASE"},
+				"priceCentKwh":    50.0, "location": map[string]any{"lat": lat, "lon": lon},
 			}},
 		})
 	}
@@ -95,7 +97,7 @@ func TestSearchPoints_TilesPastTheCap(t *testing.T) {
 			t.Fatalf("duplicate %s", cn.EVSEUID)
 		}
 		seen[cn.EVSEUID] = true
-		if cn.Lat == 0 || cn.EVSEStatus != "AVAILABLE" {
+		if cn.Lat == 0 || cn.EVSEStatus != "AVAILABLE" || cn.PlugType != "IEC_62196_T2" {
 			t.Fatalf("bad mapping: %+v", cn)
 		}
 	}
