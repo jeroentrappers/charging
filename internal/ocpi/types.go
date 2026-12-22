@@ -146,4 +146,8 @@ type TariffRestrictions struct {
 	MinDuration *int     `json:"min_duration,omitempty"` // seconds
 	MaxDuration *int     `json:"max_duration,omitempty"`
 	DayOfWeek   []string `json:"day_of_week,omitempty"`
+	// Not in OCPI 2.2.1: Tesla scopes its CONGESTION_TIME fee to a minimum
+	// battery state of charge (%) and a minimum site occupancy (%).
+	MinVehicleSoC          *float64 `json:"min_vehicle_soc,omitempty"`
+	MinCongestionThreshold *float64 `json:"min_congestion_threshold,omitempty"`
 }

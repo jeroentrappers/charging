@@ -90,7 +90,9 @@ func normalizeTariff(t ocpi.Tariff) model.Tariff {
 				MinKWh: r.MinKWh, MaxKWh: r.MaxKWh,
 				MinPower: r.MinPower, MaxPower: r.MaxPower,
 				MinDuration: r.MinDuration, MaxDuration: r.MaxDuration,
-				DayOfWeek: r.DayOfWeek,
+				DayOfWeek:              r.DayOfWeek,
+				MinVehicleSoC:          r.MinVehicleSoC,
+				MinCongestionThreshold: r.MinCongestionThreshold,
 			}
 		}
 		out.Elements = append(out.Elements, me)

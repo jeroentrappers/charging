@@ -44,7 +44,7 @@ func (c Connector) Available() bool { return c.EVSEStatus == "AVAILABLE" }
 
 // PriceComponent mirrors an OCPI price component (currency-neutral).
 type PriceComponent struct {
-	Type     string  `json:"type"` // ENERGY | FLAT | TIME | PARKING_TIME
+	Type     string  `json:"type"` // ENERGY | FLAT | TIME | PARKING_TIME | CONGESTION_TIME (Tesla)
 	Price    float64 `json:"price"`
 	StepSize int     `json:"step_size"`
 	// AfterMinutes is a grace threshold for a TIME component: the per-minute
@@ -67,6 +67,11 @@ type Restrictions struct {
 	MinDuration *int     `json:"min_duration,omitempty"`
 	MaxDuration *int     `json:"max_duration,omitempty"`
 	DayOfWeek   []string `json:"day_of_week,omitempty"`
+	// Tesla extensions to OCPI 2.2.1, carried so the CONGESTION_TIME fee can
+	// be shown with its conditions: minimum battery state of charge (%) and
+	// minimum site occupancy (%). Pricing ignores them.
+	MinVehicleSoC          *float64 `json:"min_vehicle_soc,omitempty"`
+	MinCongestionThreshold *float64 `json:"min_congestion_threshold,omitempty"`
 }
 
 // TariffElement is a set of price components with optional restrictions.

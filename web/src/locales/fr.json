@@ -123,6 +123,7 @@
     "howBuilt": "Comment le prix est calculé",
     "combineNote": "Ces composants forment les prix comparables par session ci-dessous.",
     "idleWarning": "Cette borne facture des frais d'occupation à la minute une fois la charge terminée — débranchez et partez rapidement. Non inclus dans les prix ci-dessous (qui supposent un départ à temps).",
+    "congestionWarning": "Sur un site très fréquenté, cette borne facture des frais de congestion à la minute dès que votre batterie dépasse le niveau indiqué. Ils ne sont pas inclus dans les prix ci-dessous ; débranchez dès que vous avez assez chargé.",
     "priceHistory": "Historique des prix",
     "notEnoughHistory": "Pas encore assez d'historique — un point est enregistré à chaque changement de tarif.",
     "allSessions": "Toutes les sessions",
@@ -140,7 +141,8 @@
     "ENERGY": "Énergie",
     "FLAT": "Frais de session",
     "TIME": "Temps (pendant la charge)",
-    "PARKING_TIME": "Frais d'occupation (après la charge)"
+    "PARKING_TIME": "Frais d'occupation (après la charge)",
+    "CONGESTION_TIME": "Frais de congestion (site chargé)"
   },
   "unit": {
     "kwh": "/ kWh",
@@ -156,7 +158,9 @@
     "kwhRange": "{{min}}–{{max}} kWh",
     "minPower": "≥{{n}} kW",
     "maxPower": "≤{{n}} kW",
-    "powerRange": "{{min}}–{{max}} kW"
+    "powerRange": "{{min}}–{{max}} kW",
+    "fromSoc": "dès {{n}} % de batterie",
+    "busyFrom": "site occupé ≥{{n}} %"
   },
   "time": {
     "unknown": "inconnu",

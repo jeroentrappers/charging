@@ -123,6 +123,7 @@
     "howBuilt": "Hoe de prijs is opgebouwd",
     "combineNote": "Deze componenten vormen samen de vergelijkbare prijzen per sessie hieronder.",
     "idleWarning": "Dit laadpunt rekent een blokkeertarief per minuut nadat het laden klaar is — koppel los en rijd snel weg. Niet inbegrepen in de prijzen hieronder (die ervan uitgaan dat je op tijd vertrekt).",
+    "congestionWarning": "Op een drukke locatie rekent deze lader een congestietarief per minuut zodra je batterij boven het getoonde niveau komt. Dat zit niet in de prijzen hieronder; koppel los zodra je genoeg geladen hebt.",
     "priceHistory": "Prijsverloop",
     "notEnoughHistory": "Nog niet genoeg historie — we leggen een punt vast telkens het tarief verandert.",
     "allSessions": "Alle sessies",
@@ -140,7 +141,8 @@
     "ENERGY": "Energie",
     "FLAT": "Sessiekost",
     "TIME": "Tijd (tijdens laden)",
-    "PARKING_TIME": "Blokkeertarief (na het laden)"
+    "PARKING_TIME": "Blokkeertarief (na het laden)",
+    "CONGESTION_TIME": "Congestietarief (drukke locatie)"
   },
   "unit": {
     "kwh": "/ kWh",
@@ -156,7 +158,9 @@
     "kwhRange": "{{min}}–{{max}} kWh",
     "minPower": "≥{{n}} kW",
     "maxPower": "≤{{n}} kW",
-    "powerRange": "{{min}}–{{max}} kW"
+    "powerRange": "{{min}}–{{max}} kW",
+    "fromSoc": "vanaf {{n}}% batterij",
+    "busyFrom": "locatie ≥{{n}}% bezet"
   },
   "time": {
     "unknown": "onbekend",

@@ -123,6 +123,7 @@
     "howBuilt": "Wie der Preis entsteht",
     "combineNote": "Diese Komponenten ergeben zusammen die vergleichbaren Preise pro Sitzung unten.",
     "idleWarning": "Dieser Ladepunkt berechnet nach Ladeende eine Standgebühr pro Minute – zügig ausstecken und wegfahren. Sie ist in den Preisen unten nicht enthalten (die annehmen, dass du pünktlich gehst).",
+    "congestionWarning": "An einer stark ausgelasteten Station berechnet dieser Ladepunkt eine Auslastungsgebühr pro Minute, sobald Ihr Akku den angegebenen Stand überschreitet. Sie ist in den Preisen unten nicht enthalten; trennen Sie, sobald Sie genug geladen haben.",
     "priceHistory": "Preisverlauf",
     "notEnoughHistory": "Noch nicht genug Verlauf – wir erfassen einen Punkt, sobald sich der Tarif ändert.",
     "allSessions": "Alle Sitzungen",
@@ -140,7 +141,8 @@
     "ENERGY": "Energie",
     "FLAT": "Sitzungsgebühr",
     "TIME": "Zeit (während des Ladens)",
-    "PARKING_TIME": "Standgebühr (nach dem Laden)"
+    "PARKING_TIME": "Standgebühr (nach dem Laden)",
+    "CONGESTION_TIME": "Auslastungsgebühr (volle Station)"
   },
   "unit": {
     "kwh": "/ kWh",
@@ -156,7 +158,9 @@
     "kwhRange": "{{min}}–{{max}} kWh",
     "minPower": "≥{{n}} kW",
     "maxPower": "≤{{n}} kW",
-    "powerRange": "{{min}}–{{max}} kW"
+    "powerRange": "{{min}}–{{max}} kW",
+    "fromSoc": "ab {{n}} % Akku",
+    "busyFrom": "Station ≥{{n}} % belegt"
   },
   "time": {
     "unknown": "unbekannt",

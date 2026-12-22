@@ -18,6 +18,15 @@ function reportValueText(a: ReportAgg, t: TFunction): string {
 function isIdle(type: string): boolean {
   return type === 'PARKING_TIME'
 }
+// Tesla's congestion fee: per minute, only above a battery level on a busy site.
+function isCongestion(type: string): boolean {
+  return type === 'CONGESTION_TIME'
+}
+// An element that only carries the congestion fee says nothing about the
+// charging price at a given hour, so the timeline skips it.
+function congestionOnly(el: TariffElement): boolean {
+  return el.price_components.length > 0 && el.price_components.every((c) => isCongestion(c.type))
+}
 function mins(seconds: number): number {
   return Math.round(seconds / 60)
 }
@@ -28,7 +37,8 @@ function valueText(c: TariffComponent, t: TFunction, cur?: string): string {
     case 'ENERGY': return `${money(c.price, cur)} ${t('unit.kwh')}`
     case 'FLAT': return `${money(c.price, cur)} ${t('unit.session')}`
     case 'TIME':
-    case 'PARKING_TIME': {
+    case 'PARKING_TIME':
+    case 'CONGESTION_TIME': {
       const perMin = c.price > 0 ? ` (${money(c.price / 60, cur)}${t('unit.min')})` : ''
       return `${money(c.price, cur)} ${t('unit.hour')}${perMin}`
     }
@@ -50,6 +60,8 @@ function restrictionText(r: TariffRestrictions | undefined, t: TFunction): strin
     parts.push(r.min_kwh != null && r.max_kwh != null ? t('restr.kwhRange', { min: r.min_kwh, max: r.max_kwh })
       : r.min_kwh != null ? t('restr.fromKwh', { n: r.min_kwh }) : t('restr.uptoKwh', { n: r.max_kwh }))
   }
+  if (r.min_vehicle_soc != null) parts.push(t('restr.fromSoc', { n: r.min_vehicle_soc }))
+  if (r.min_congestion_threshold != null) parts.push(t('restr.busyFrom', { n: r.min_congestion_threshold }))
   return parts.join(' · ')
 }
 
@@ -103,7 +115,8 @@ function hh(h: number): string {
   return String(Math.floor(h)).padStart(2, '0') + ':' + String(Math.round((h % 1) * 60)).padStart(2, '0')
 }
 
-function TariffTimeline({ elements, t }: { elements: TariffElement[]; t: TFunction }) {
+function TariffTimeline({ elements: all, t }: { elements: TariffElement[]; t: TFunction }) {
+  const elements = all.filter((el) => !congestionOnly(el))
   const slots = Array.from({ length: 24 }, (_, h) => applicableAt(elements, h))
   const segs: { from: number; to: number; el: number }[] = []
   for (let h = 0; h < 24; h++) {
@@ -259,6 +272,7 @@ export function ChargerDetail({ charger, onClose }: { charger: Charger; onClose:
   // Components are shown in the currency they were published in (see money()).
   const tariffCurrency = current?.price_components?.currency || current?.currency
   const hasIdle = elements.some((el) => el.price_components.some((c) => isIdle(c.type) && c.price > 0))
+  const hasCongestion = elements.some((el) => el.price_components.some((c) => isCongestion(c.type) && c.price > 0))
 
   return (
     <div className="overlay" onClick={onClose}>
@@ -367,7 +381,7 @@ export function ChargerDetail({ charger, onClose }: { charger: Charger; onClose:
                 <table className="matrix">
                   <tbody>
                     {uniqueComponents(el.price_components).map((c, j) => (
-                      <tr key={j} className={isIdle(c.type) && c.price > 0 ? 'warn' : ''}>
+                      <tr key={j} className={(isIdle(c.type) || isCongestion(c.type)) && c.price > 0 ? 'warn' : ''}>
                         <td>{t(`comp.${c.type}`, c.type)}</td>
                         <td className="num">{valueText(c, t, tariffCurrency)}</td>
                       </tr>
@@ -377,6 +391,7 @@ export function ChargerDetail({ charger, onClose }: { charger: Charger; onClose:
               </div>
             ))}
             {hasIdle && <p className="warn-note">⚠ {t('detail.idleWarning')}</p>}
+            {hasCongestion && <p className="warn-note">⚠ {t('detail.congestionWarning')}</p>}
             <p className="caveat">{t('detail.combineNote')}</p>
           </>
         )}

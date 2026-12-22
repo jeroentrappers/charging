@@ -1,9 +1,11 @@
 package normalize
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/appmire/charging/internal/ocpi"
+	"github.com/appmire/charging/internal/pricing"
 )
 
 func TestConnectorPowerKW(t *testing.T) {
@@ -82,5 +84,27 @@ func TestFromOCPI_PicksFirstPublishedTariff(t *testing.T) {
 	}
 	if got := res.Connectors[1].TariffID; got != "GONE" {
 		t.Errorf("connector 2: tariff %q, want the unresolved first id GONE", got)
+	}
+}
+
+// Tesla's tariffs scope a CONGESTION_TIME fee with two restrictions outside
+// OCPI 2.2.1. They must survive normalisation so the UI can show the fee's
+// conditions, and the fee must stay out of the comparable price.
+func TestFromOCPI_KeepsTeslaCongestionRestrictions(t *testing.T) {
+	var tar ocpi.Tariff
+	if err := json.Unmarshal([]byte(`{"id":"T1","currency":"EUR","elements":[
+		{"price_components":[{"type":"CONGESTION_TIME","price":30,"step_size":60}],
+		 "restrictions":{"min_vehicle_soc":80,"min_congestion_threshold":90}},
+		{"price_components":[{"type":"ENERGY","price":0.65,"step_size":1}]}]}`), &tar); err != nil {
+		t.Fatal(err)
+	}
+	res := FromOCPI("tesla", nil, []ocpi.Tariff{tar})
+	r := res.Tariffs["T1"].Elements[0].Restrictions
+	if r == nil || r.MinVehicleSoC == nil || *r.MinVehicleSoC != 80 ||
+		r.MinCongestionThreshold == nil || *r.MinCongestionThreshold != 90 {
+		t.Fatalf("congestion restrictions lost: %+v", r)
+	}
+	if got, ok := pricing.Comparable(res.Tariffs["T1"], 250); !ok || got != 0.65*pricing.StandardKWh {
+		t.Fatalf("comparable = %v, %v; want energy only (%v)", got, ok, 0.65*pricing.StandardKWh)
 	}
 }

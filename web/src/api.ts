@@ -85,7 +85,7 @@ export interface SessionProfile {
 }
 
 export interface TariffComponent {
-  type: string // ENERGY | FLAT | TIME | PARKING_TIME
+  type: string // ENERGY | FLAT | TIME | PARKING_TIME | CONGESTION_TIME (Tesla)
   price: number
   step_size: number
 }
@@ -101,6 +101,9 @@ export interface TariffRestrictions {
   min_duration?: number
   max_duration?: number
   day_of_week?: string[]
+  // Tesla extensions (not OCPI 2.2.1) scoping its CONGESTION_TIME fee
+  min_vehicle_soc?: number
+  min_congestion_threshold?: number
 }
 export interface TariffElement {
   price_components: TariffComponent[]

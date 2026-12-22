@@ -123,6 +123,7 @@
     "howBuilt": "How the price is built",
     "combineNote": "These components combine into the comparable per-session prices below.",
     "idleWarning": "This charger charges an idle fee per minute after charging finishes — unplug and move promptly. It's not included in the prices below (which assume you leave on time).",
+    "congestionWarning": "On a busy site this charger adds a per-minute congestion fee once your battery passes the level shown. It's not included in the prices below; unplug when you have enough charge.",
     "priceHistory": "Price history",
     "notEnoughHistory": "Not enough history yet — we record a point whenever the tariff changes.",
     "allSessions": "All sessions",
@@ -140,7 +141,8 @@
     "ENERGY": "Energy",
     "FLAT": "Session fee",
     "TIME": "Time (while charging)",
-    "PARKING_TIME": "Idle fee (after charging)"
+    "PARKING_TIME": "Idle fee (after charging)",
+    "CONGESTION_TIME": "Congestion fee (busy site)"
   },
   "unit": {
     "kwh": "/ kWh",
@@ -156,7 +158,9 @@
     "kwhRange": "{{min}}–{{max}} kWh",
     "minPower": "≥{{n}} kW",
     "maxPower": "≤{{n}} kW",
-    "powerRange": "{{min}}–{{max}} kW"
+    "powerRange": "{{min}}–{{max}} kW",
+    "fromSoc": "from {{n}}% battery",
+    "busyFrom": "site ≥{{n}}% occupied"
   },
   "time": {
     "unknown": "unknown",

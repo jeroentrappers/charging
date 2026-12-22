@@ -96,11 +96,12 @@ func Seeds() []store.CPO {
 			Enabled:     true,
 		},
 		{
-			// 🇧🇪 Tesla Belgium roaming feed (transportdata.be NAP). OCPI 2.2.1,
-			// validated live: ~92 locations with real-time EVSE status
-			// (AVAILABLE/CHARGING/OUTOFORDER). LOCATIONS-ONLY — Tesla advertises no
-			// tariffs module (returns "module not supported"), so the feed ingests
-			// coverage + availability but no price. The NAP credential is handed out
+			// 🇧🇪 Tesla Belgium roaming feed (transportdata.be NAP). OCPI 2.2.1:
+			// ~88 locations with real-time EVSE status and, since December 2026,
+			// a tariffs module (time-of-day ENERGY prices plus a CONGESTION_TIME
+			// fee scoped by non-standard min_vehicle_soc/min_congestion_threshold
+			// restrictions). Pages are capped at 50 items regardless of limit.
+			// Destination chargers reference no tariff. The NAP credential is handed out
 			// pre-base64-encoded: set TESLA_TOKEN to "base64:<token>" so the OCPI
 			// client sends it verbatim instead of re-encoding it. Only polled once
 			// the token is set (Ready() requires it).
