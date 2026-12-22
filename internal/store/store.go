@@ -1280,12 +1280,23 @@ func (s *Store) chargerListIDs(ctx context.Context, q ChargerListQuery) ([]int64
 		order = "tv.comparable_price_eur " + dir + ", tv.charger_id " + dir
 	}
 	args = append(args, q.Limit, q.Offset)
-	rows, err := s.Pool.Query(ctx, fmt.Sprintf("SELECT c.id %s %s ORDER BY %s LIMIT $%d OFFSET $%d",
-		from, where, order, len(args)-1, len(args)), args...)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[int64])
+	var ids []int64
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		// The server's default cost is that of a spinning disk. With it a page far
+		// down the list is planned as a sort of the whole table (4.4 s) instead of
+		// a walk along the index of the sorted column (0.8 s).
+		if _, err := tx.Exec(ctx, `SET LOCAL random_page_cost = 1.1`); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, fmt.Sprintf("SELECT c.id %s %s ORDER BY %s LIMIT $%d OFFSET $%d",
+			from, where, order, len(args)-1, len(args)), args...)
+		if err != nil {
+			return err
+		}
+		ids, err = pgx.CollectRows(rows, pgx.RowTo[int64])
+		return err
+	})
+	return ids, err
 }
 
 func (s *Store) chargerListRows(ctx context.Context, ids []int64) ([]ChargerListRow, error) {
