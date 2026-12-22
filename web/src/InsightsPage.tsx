@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer } from 'recharts'
 import { api, type Overview, type TrendPoint, type PriceAgg, type SessionStat } from './api'
 import { eur, priceColor } from './ui'
+import { ErrorBoundary } from './ErrorBoundary'
+
+const PriceChart = lazy(() => import('./PriceChart'))
 
 // A color-coded horizontal meter — robust on mobile (no axis-width games) and
 // fully responsive. Bar width is relative to the largest value shown; the fill
@@ -156,14 +158,11 @@ export function InsightsPage() {
         <div className="section">
           <h3>{t('insights.trendTitle')}</h3>
           {chart.length >= 2 ? (
-            <ResponsiveContainer width="100%" height={220}>
-              <LineChart data={chart} margin={{ top: 8, right: 8, bottom: 0, left: -16 }}>
-                <XAxis dataKey="month" fontSize={11} />
-                <YAxis fontSize={11} width={42} domain={['auto', 'auto']} />
-                <Tooltip formatter={(v: number) => eur(v)} />
-                <Line type="monotone" dataKey="price" stroke="#15803d" strokeWidth={2} dot={false} connectNulls />
-              </LineChart>
-            </ResponsiveContainer>
+            <ErrorBoundary fallback={null}>
+              <Suspense fallback={<div style={{ height: 220 }} />}>
+                <PriceChart data={chart} x="month" y="price" height={220} yWidth={42} autoDomain format={eur} />
+              </Suspense>
+            </ErrorBoundary>
           ) : (
             <div className="muted" style={{ fontSize: 13 }}>{t('insights.trendNote')}</div>
           )}

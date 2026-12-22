@@ -1,4 +1,9 @@
 {
+  "app": {
+    "updateReady": "A new version is available.",
+    "reload": "Reload",
+    "error": "Something went wrong. Reload to continue."
+  },
   "nav": {
     "find": "Find",
     "insights": "Insights",
@@ -102,7 +107,8 @@
     "emptyAvailable": "No chargers free right now nearby. Try turning off \"Available now\".",
     "empty": "No chargers found nearby.",
     "caveat": "Drive-up (ad-hoc) prices — your charge card may differ. Data: transportdata.be / AFIR.",
-    "alongRoute": "along your route"
+    "alongRoute": "along your route",
+    "searchArea": "Search this area"
   },
   "avail": {
     "free": "Free now",
@@ -135,7 +141,8 @@
     "payConnected": "Pay while plugged in",
     "freeConnected": "Free while plugged in",
     "priceConfirmed": "Price confirmed {{ago}}",
-    "viaSource": "via {{source}}"
+    "viaSource": "via {{source}}",
+    "referencePrice": "Reference price (10→80%)"
   },
   "comp": {
     "ENERGY": "Energy",
@@ -270,7 +277,9 @@
     "addDestination": "Add a destination…",
     "distance": "{{km}} km · {{min}} min",
     "range": "range ~{{km}} km",
-    "clear": "Clear destination"
+    "clear": "Clear destination",
+    "search": "Search",
+    "noResults": "No places found"
   },
   "chargers": {
     "title": "All chargers",

@@ -1,4 +1,9 @@
 {
+  "app": {
+    "updateReady": "Eine neue Version ist verfügbar.",
+    "reload": "Neu laden",
+    "error": "Etwas ist schiefgelaufen. Lade die Seite neu."
+  },
   "nav": {
     "find": "Suchen",
     "insights": "Statistiken",
@@ -102,7 +107,8 @@
     "emptyAvailable": "Gerade keine freien Ladepunkte in der Nähe. Schalte „Jetzt verfügbar“ aus.",
     "empty": "Keine Ladepunkte in der Nähe gefunden.",
     "caveat": "Ad-hoc-Preise (ohne Vertrag) – deine Ladekarte kann abweichen. Daten: transportdata.be / AFIR.",
-    "alongRoute": "entlang deiner Route"
+    "alongRoute": "entlang deiner Route",
+    "searchArea": "In diesem Gebiet suchen"
   },
   "avail": {
     "free": "Jetzt frei",
@@ -135,7 +141,8 @@
     "payConnected": "Zahlen während angesteckt",
     "freeConnected": "Kostenlos während angesteckt",
     "priceConfirmed": "Preis bestätigt {{ago}}",
-    "viaSource": "über {{source}}"
+    "viaSource": "über {{source}}",
+    "referencePrice": "Referenzpreis (10→80 %)"
   },
   "comp": {
     "ENERGY": "Energie",
@@ -270,7 +277,9 @@
     "addDestination": "Ziel hinzufügen…",
     "distance": "{{km}} km · {{min}} Min",
     "range": "Reichweite ~{{km}} km",
-    "clear": "Ziel löschen"
+    "clear": "Ziel löschen",
+    "search": "Suchen",
+    "noResults": "Keine Orte gefunden"
   },
   "chargers": {
     "title": "Alle Ladepunkte",

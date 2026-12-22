@@ -1,4 +1,9 @@
 {
+  "app": {
+    "updateReady": "Er is een nieuwe versie beschikbaar.",
+    "reload": "Herladen",
+    "error": "Er ging iets mis. Herlaad om verder te gaan."
+  },
   "nav": {
     "find": "Zoeken",
     "insights": "Inzichten",
@@ -102,7 +107,8 @@
     "emptyAvailable": "Geen vrije laadpunten in de buurt. Schakel \"Nu beschikbaar\" uit.",
     "empty": "Geen laadpunten in de buurt gevonden.",
     "caveat": "Drive-up (ad-hoc) prijzen — je laadpas kan afwijken. Bron: transportdata.be / AFIR.",
-    "alongRoute": "langs je route"
+    "alongRoute": "langs je route",
+    "searchArea": "Zoek in dit gebied"
   },
   "avail": {
     "free": "Nu vrij",
@@ -135,7 +141,8 @@
     "payConnected": "Betalen tijdens aansluiting",
     "freeConnected": "Gratis aangesloten",
     "priceConfirmed": "Prijs bevestigd {{ago}}",
-    "viaSource": "via {{source}}"
+    "viaSource": "via {{source}}",
+    "referencePrice": "Referentieprijs (10→80%)"
   },
   "comp": {
     "ENERGY": "Energie",
@@ -270,7 +277,9 @@
     "addDestination": "Voeg een bestemming toe…",
     "distance": "{{km}} km · {{min}} min",
     "range": "bereik ~{{km}} km",
-    "clear": "Bestemming wissen"
+    "clear": "Bestemming wissen",
+    "search": "Zoeken",
+    "noResults": "Geen plaatsen gevonden"
   },
   "chargers": {
     "title": "Alle laadpunten",

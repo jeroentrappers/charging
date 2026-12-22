@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
-import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer } from 'recharts'
 import { api, type Charger, type LiveStatus, type PricePoint, type ReportAgg, type ReportValue, type TariffComponent, type TariffElement, type TariffRestrictions } from './api'
-import { AvailBadge, availOf, ago, eur, money, plugLabel, sourceConfidence, REPORT_TYPES } from './ui'
+import { AvailBadge, availOf, ago, eur, money, plugLabel, priceOf, sourceConfidence, REPORT_TYPES } from './ui'
+import { ErrorBoundary } from './ErrorBoundary'
+
+const PriceChart = lazy(() => import('./PriceChart'))
 
 // Human text for a report's typed value (site hours / observed kW / €/kWh).
 function reportValueText(a: ReportAgg, t: TFunction): string {
@@ -187,6 +189,7 @@ export function ChargerDetail({ charger, onClose }: { charger: Charger; onClose:
 
   useEffect(() => {
     let alive = true
+    setHistory(null)
     api.priceHistory(charger.id).then((r) => alive && setHistory(r.history)).catch(() => alive && setHistory([]))
     return () => {
       alive = false
@@ -204,9 +207,15 @@ export function ChargerDetail({ charger, onClose }: { charger: Charger; onClose:
 
   // On open, ask for the freshest status. Only Monta chargers (with creds
   // configured) come back as a live reading; otherwise the stored badge stands.
+  const liveSeq = useRef(0) // the latest request; answers to older ones are dropped
   function refreshLive() {
+    const seq = ++liveSeq.current
     setLiveLoading(true)
-    api.live(charger.id).then(setLive).catch(() => {}).finally(() => setLiveLoading(false))
+    api
+      .live(charger.id)
+      .then((r) => seq === liveSeq.current && setLive(r))
+      .catch(() => {})
+      .finally(() => seq === liveSeq.current && setLiveLoading(false))
   }
   useEffect(() => {
     setLive(null)
@@ -299,7 +308,11 @@ export function ChargerDetail({ charger, onClose }: { charger: Charger; onClose:
         )}
 
         <div className="kv">
-          <div className="cell"><div className="k">{t('detail.priceThisSession')}</div><div className="v">{eur(charger.session_price_eur ?? charger.comparable_price_eur)}</div></div>
+          <div className="cell"><div className="k">{t('detail.priceThisSession')}</div><div className="v">{eur(priceOf(charger))}</div></div>
+          {/* Not the user's session, so labelled as what it is. */}
+          {priceOf(charger) == null && charger.comparable_price_eur != null && (
+            <div className="cell"><div className="k">{t('detail.referencePrice')}</div><div className="v">{eur(charger.comparable_price_eur)}</div></div>
+          )}
           <div className="cell"><div className="k">{t('detail.power')}</div><div className="v">{charger.power_kw} kW {charger.current_type}</div></div>
           <div className="cell"><div className="k">{t('detail.plug')}</div><div className="v">{plugLabel(charger.plug_type)}</div></div>
           <div className="cell"><div className="k">{t('detail.distance')}</div><div className="v">{Math.round(charger.distance_m)} m</div></div>
@@ -382,7 +395,7 @@ export function ChargerDetail({ charger, onClose }: { charger: Charger; onClose:
                   <tbody>
                     {uniqueComponents(el.price_components).map((c, j) => (
                       <tr key={j} className={(isIdle(c.type) || isCongestion(c.type)) && c.price > 0 ? 'warn' : ''}>
-                        <td>{t(`comp.${c.type}`, c.type)}</td>
+                        <td>{t(`comp.${c.type}`, c.type)}{c.after_minutes ? ` · ${t('restr.afterMin', { n: c.after_minutes })}` : ''}</td>
                         <td className="num">{valueText(c, t, tariffCurrency)}</td>
                       </tr>
                     ))}
@@ -402,14 +415,11 @@ export function ChargerDetail({ charger, onClose }: { charger: Charger; onClose:
         ) : chart.length < 2 ? (
           <div className="muted" style={{ fontSize: 13 }}>{t('detail.notEnoughHistory')}</div>
         ) : (
-          <ResponsiveContainer width="100%" height={180}>
-            <LineChart data={chart} margin={{ top: 8, right: 8, bottom: 0, left: -16 }}>
-              <XAxis dataKey="t" fontSize={11} />
-              <YAxis fontSize={11} width={42} domain={['auto', 'auto']} />
-              <Tooltip formatter={(v: number) => eur(v)} />
-              <Line type="stepAfter" dataKey="price" stroke="#15803d" strokeWidth={2} dot={false} />
-            </LineChart>
-          </ResponsiveContainer>
+          <ErrorBoundary fallback={null}>
+            <Suspense fallback={<div style={{ height: 180 }} />}>
+              <PriceChart data={chart} x="t" y="price" height={180} type="stepAfter" yWidth={42} autoDomain format={eur} />
+            </Suspense>
+          </ErrorBoundary>
         )}
 
         {matrix.length > 0 && (

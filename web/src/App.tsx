@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { FindPage } from './FindPage'
 import { API_BASE, loadFXRates, track, type Charger } from './api'
@@ -93,6 +93,10 @@ export default function App() {
   const [accuracy, setAccuracy] = useState<number | null>(null) // GPS accuracy radius, metres
   const [geoNote, setGeoNote] = useState('')
   const [geoNonce, setGeoNonce] = useState(0) // bumps on each explicit locate -> recenter + re-follow geo
+  // A link to an area or a charger must not be yanked to the visitor's location:
+  // there the automatic first fix only updates the pin.
+  const deepLinked = useRef(route.center != null || route.chargerId != null)
+  const [followGeo, setFollowGeo] = useState(route.center == null)
   const [locLabel, setLocLabel] = useState('') // reverse-geocoded address of the current location
   const [tripTo, setTripTo] = useState<Place | null>(null) // corridor destination (shown in the header)
   const watchId = useRef<number | null>(null)
@@ -119,8 +123,9 @@ export default function App() {
     )
   }
 
-  // Explicit locate: get a fix now, recenter the map, and start refining.
-  function locate() {
+  // Get a fix now and start refining. An explicit locate (the header button) also
+  // recenters the map; the automatic one on load does so unless a link was opened.
+  function locate(explicit: boolean) {
     if (!navigator.geolocation) {
       setGeoNote('geo.notSupported')
       return
@@ -131,7 +136,10 @@ export default function App() {
       (p) => {
         acceptFix(p)
         setGeoNote('')
-        setGeoNonce((n) => n + 1)
+        if (explicit || !deepLinked.current) {
+          setFollowGeo(true)
+          setGeoNonce((n) => n + 1)
+        }
         startWatch()
       },
       (err) => {
@@ -143,7 +151,7 @@ export default function App() {
     )
   }
   useEffect(() => {
-    locate()
+    locate(false)
     return () => {
       if (watchId.current != null) navigator.geolocation.clearWatch(watchId.current)
     }
@@ -210,7 +218,7 @@ export default function App() {
             every screen size), so the bar stays a single compact row. */}
         {tab === 'find' && (
           <div className="topctrls">
-            <button className="chip loc-chip" onClick={locate} title={t('geo.locate')}>
+            <button className="chip loc-chip" onClick={() => locate(true)} title={t('geo.locate')}>
               📍 {locLabel || t('geo.locate')}
             </button>
             {tripTo ? (
@@ -263,6 +271,7 @@ export default function App() {
           located={located}
           accuracy={accuracy}
           geoNonce={geoNonce}
+          followGeo={followGeo}
           route={route}
           routeNonce={routeNonce}
           onCenter={onCenter}
@@ -312,43 +321,52 @@ function FilterBarInline({ filters, setFilters, carPlugs }: { filters: Filters; 
 }
 
 // Destination search lives in the header now (next to the location chip), not in
-// the list sheet. Debounced Nominatim lookup; picking a result sets the trip.
+// the list sheet. Looks the place up on submit only: Nominatim's usage policy
+// forbids search-as-you-type. Picking a result sets the trip.
 function DestinationSearch({ onSet }: { onSet: (p: Place) => void }) {
   const { t } = useTranslation()
   const [q, setQ] = useState('')
-  const [results, setResults] = useState<Place[]>([])
-  useEffect(() => {
-    if (q.trim().length < 3) {
-      setResults([])
-      return
-    }
-    const ctrl = new AbortController()
-    const h = setTimeout(() => {
-      geocode(q, ctrl.signal).then(setResults).catch(() => {})
-    }, 350)
-    return () => {
-      clearTimeout(h)
-      ctrl.abort()
-    }
-  }, [q])
+  const [results, setResults] = useState<Place[] | null>(null) // null = not searched yet
+  const ctrl = useRef<AbortController | null>(null)
+  useEffect(() => () => ctrl.current?.abort(), [])
+  function edit(v: string) {
+    ctrl.current?.abort()
+    setQ(v)
+    setResults(null)
+  }
+  function submit(e: FormEvent) {
+    e.preventDefault()
+    if (q.trim().length < 3) return
+    ctrl.current?.abort()
+    const c = new AbortController()
+    ctrl.current = c
+    geocode(q, c.signal)
+      .catch(() => [])
+      .then((r) => {
+        if (!c.signal.aborted) setResults(r)
+      })
+  }
   return (
-    <div className="dest-search">
+    <form className="dest-search" role="search" onSubmit={submit}>
       <input
         className="dest-input"
         value={q}
-        onChange={(e) => setQ(e.target.value)}
+        onChange={(e) => edit(e.target.value)}
+        enterKeyHint="search"
         placeholder={t('trip.addDestination')}
         aria-label={t('trip.addDestination')}
       />
-      {results.length > 0 && (
+      <button type="submit" className="dest-go" disabled={q.trim().length < 3} aria-label={t('trip.search')}>🔍</button>
+      {results?.length === 0 && <div className="trip-results trip-none" role="status">{t('trip.noResults')}</div>}
+      {results && results.length > 0 && (
         <ul className="trip-results">
           {results.map((r) => (
             <li key={`${r.lat},${r.lon}`}>
               <button
+                type="button"
                 onClick={() => {
                   onSet(r)
-                  setQ('')
-                  setResults([])
+                  edit('')
                 }}
               >
                 {r.label}
@@ -357,6 +375,6 @@ function DestinationSearch({ onSet }: { onSet: (p: Place) => void }) {
           ))}
         </ul>
       )}
-    </div>
+    </form>
   )
 }

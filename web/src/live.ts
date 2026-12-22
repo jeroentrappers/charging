@@ -5,9 +5,12 @@
 // The connection is closed while the tab is hidden and reopened when it is shown
 // again. On (re)connect the watch list is re-sent and the server answers with
 // the current state of those chargers, so the page catches up without a refetch.
-import { API_BASE, type Charger } from './api'
+import { API_BASE } from './api'
+import type { LiveUpdate } from './cluster'
 
-export type LiveUpdate = Pick<Charger, 'id' | 'available_count' | 'status_updated_at' | 'availability_stale'>
+/** The server's cap on watched ids per connection (internal/live MaxWatch). */
+export const MAX_WATCH = 1000
+
 type Listener = (updates: LiveUpdate[]) => void
 
 function liveURL(): string {
@@ -115,23 +118,3 @@ class LiveFeed {
 }
 
 export const liveFeed = new LiveFeed()
-
-/** Patch chargers in place with live updates; returns the same array if nothing changed. */
-export function applyLive<T extends LiveUpdate>(list: T[], updates: LiveUpdate[]): T[] {
-  const byId = new Map(updates.map((u) => [u.id, u]))
-  let changed = false
-  const next = list.map((c) => {
-    const u = byId.get(c.id)
-    if (
-      !u ||
-      (u.available_count === c.available_count &&
-        u.availability_stale === c.availability_stale &&
-        u.status_updated_at === c.status_updated_at)
-    ) {
-      return c
-    }
-    changed = true
-    return { ...c, available_count: u.available_count, availability_stale: u.availability_stale, status_updated_at: u.status_updated_at }
-  })
-  return changed ? next : list
-}

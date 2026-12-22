@@ -1,8 +1,9 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { api, type Charger, type ClusterMember, type RouteGeometry } from './api'
+import { api, loadFXRates, type Charger, type ClusterMember, type RouteGeometry } from './api'
 import { MapView } from './MapView'
-import { applyLive, liveFeed } from './live'
+import { applyLive, findCharger, isCluster, memberView, watchIds } from './cluster'
+import { liveFeed, MAX_WATCH } from './live'
 import { rankChargers } from './pricing'
 import { type Place } from './geocode'
 import type { NavState } from './url'
@@ -18,13 +19,27 @@ const SEARCH_RADIUS_M = 50000
 const CANDIDATE_POOL = 200 // nearest candidates fetched; the client ranks + trims
 const RESULT_LIMIT = 50
 
-interface Viewport { lat: number; lon: number }
+// A shared /@lat,lon link shows that area. Your own position is only the search
+// origin there if you are about this close to it (or ask to be located).
+const NEAR_AREA_M = 10000
+
+interface Viewport { lat: number; lon: number; radiusM: number }
+
+// Great-circle distance in metres.
+function distanceM(a: [number, number], b: [number, number]): number {
+  const rad = Math.PI / 180
+  const h =
+    Math.sin(((b[0] - a[0]) * rad) / 2) ** 2 +
+    Math.cos(a[0] * rad) * Math.cos(b[0] * rad) * Math.sin(((b[1] - a[1]) * rad) / 2) ** 2
+  return 12742000 * Math.asin(Math.sqrt(h))
+}
 
 export function FindPage(props: {
   fallbackCenter: [number, number] // used until geolocation / a URL center is known
   located: [number, number] | null // live geolocation, or null if unavailable
   accuracy: number | null // GPS accuracy radius (m), for the geolocated pin
   geoNonce: number // bumps on each explicit "Locate me"
+  followGeo: boolean // search around the live location, wherever the map is
   route: NavState // current URL (center + open charger)
   routeNonce: number // bumps on load + back/forward, to (re)apply the URL
   onCenter: (c: { lat: number; lon: number; zoom: number }) => void
@@ -60,7 +75,10 @@ export function FindPage(props: {
 
   // Set synchronously when a detail is (logically) open, so the map-move handler
   // never writes a /@center URL over a /charger/{id} URL during a recenter.
-  const detailOpenRef = useRef(false)
+  const detailOpenRef = useRef(props.route.chargerId != null)
+  // Identifies the latest open/close of a detail, so a slow charger fetch can't
+  // reopen one that was closed (or replaced) meanwhile.
+  const detailSeq = useRef(0)
 
   // "Locate me" re-follows geolocation: clear any manually-dropped pin.
   const lastGeo = useRef(props.geoNonce)
@@ -72,12 +90,15 @@ export function FindPage(props: {
   }, [props.geoNonce])
 
   // The search origin: a manually-dropped pin wins, else live geolocation, else
-  // the map centre (so the app works before any location is set).
+  // the area the page opened on. It stays put while the map is panned; "Search
+  // this area" moves it.
   const routeCenter = props.route.center
   const fallback: [number, number] = routeCenter ? [routeCenter.lat, routeCenter.lon] : props.fallbackCenter
-  const origin: [number, number] = manualOrigin ?? props.located ?? (vp ? [vp.lat, vp.lon] : fallback)
-  const hasFix = manualOrigin != null || props.located != null
-  const accuracyM = manualOrigin == null && props.located != null ? props.accuracy : null
+  const [area] = useState<[number, number]>(fallback)
+  const located = props.located && (props.followGeo || distanceM(props.located, area) < NEAR_AREA_M) ? props.located : null
+  const origin: [number, number] = manualOrigin ?? located ?? area
+  const hasFix = manualOrigin != null || located != null
+  const accuracyM = manualOrigin == null && located != null ? props.accuracy : null
   const oLat = origin[0]
   const oLon = origin[1]
   const radius = SEARCH_RADIUS_M
@@ -92,6 +113,7 @@ export function FindPage(props: {
   // or filters change. Pricing/detour/ranking happens client-side below, so
   // tweaking the car / charging profile / detour never refetches.
   useEffect(() => {
+    const ctrl = new AbortController()
     const handle = setTimeout(async () => {
       setLoading(true)
       setError(false)
@@ -110,7 +132,8 @@ export function FindPage(props: {
             min_power: f.minPower || undefined,
             plug: f.plug || undefined,
             limit: 80,
-          })
+          }, ctrl.signal)
+          if (ctrl.signal.aborted) return
           setRaw(r.results)
           setRoute(r.route)
           setRouteNonce((n) => n + 1)
@@ -124,28 +147,55 @@ export function FindPage(props: {
             min_power: f.minPower || undefined,
             plug: f.plug || undefined,
             limit: CANDIDATE_POOL,
-          })
+          }, ctrl.signal)
+          if (ctrl.signal.aborted) return
           setRaw(r.results)
           setRoute(null)
         }
       } catch {
-        setError(true)
+        if (!ctrl.signal.aborted) setError(true)
       } finally {
-        setLoading(false)
+        if (!ctrl.signal.aborted) setLoading(false) // else the next search owns it
       }
     }, 300)
-    return () => clearTimeout(handle)
+    return () => {
+      clearTimeout(handle)
+      ctrl.abort()
+    }
   }, [oLat, oLon, radius, props.filters, tripTo])
 
-  // Live availability: watch the candidate pool (and an open detail that isn't
-  // in it) and patch statuses in place as the server pushes changes. Re-sends
-  // the watch list only when the set of ids changes, not on every patch.
+  // Exchange rates arrive after the first results; re-price when they do.
+  const [fxReady, setFxReady] = useState(false)
+  useEffect(() => {
+    let alive = true
+    void loadFXRates().then((r) => alive && setFxReady(r != null))
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  // Price + detour + rank entirely on the client; re-ranks instantly when the
+  // car / charging profile / detour settings change (no network round-trip).
+  // "Fits my car" narrows the pool to plugs the selected car accepts.
+  const chargers = useMemo(() => {
+    const plugs = props.settings.car.plugs
+    const pool =
+      props.filters.plugCompatible && plugs && plugs.length > 0
+        ? raw.filter((c) => plugs.includes(c.plug_type))
+        : raw
+    return rankChargers(pool, props.settings, new Date(), RESULT_LIMIT)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [raw, props.settings, props.filters.plugCompatible, fxReady])
+
+  // Live availability: watch the rows on show, including every charger inside a
+  // cluster, plus an open detail, and patch statuses in place as the server
+  // pushes changes. Re-sends the watch list only when the set of ids changes.
   const detailId = detailCharger?.id
   const watchKey = useMemo(() => {
-    const ids = raw.map((c) => c.id)
+    const ids = watchIds(chargers, MAX_WATCH - 1)
     if (detailId != null && !ids.includes(detailId)) ids.push(detailId)
     return ids.join(',')
-  }, [raw, detailId])
+  }, [chargers, detailId])
   useEffect(() => {
     liveFeed.watch(watchKey ? watchKey.split(',').map(Number) : [])
   }, [watchKey])
@@ -159,26 +209,28 @@ export function FindPage(props: {
     [],
   )
 
-  // Price + detour + rank entirely on the client; re-ranks instantly when the
-  // car / charging profile / detour settings change (no network round-trip).
-  // "Fits my car" narrows the pool to plugs the selected car accepts.
-  const chargers = useMemo(() => {
-    const plugs = props.settings.car.plugs
-    const pool =
-      props.filters.plugCompatible && plugs && plugs.length > 0
-        ? raw.filter((c) => plugs.includes(c.plug_type))
-        : raw
-    return rankChargers(pool, props.settings, new Date(), RESULT_LIMIT)
-  }, [raw, props.settings, props.filters.plugCompatible])
-
   // Refresh the open detail's data from new results, but keep the snapshot if
-  // the charger isn't in the latest set.
+  // the charger isn't in the latest set. A detail opened on a whole cluster stays
+  // the cluster; one opened on a member stays that member.
   useEffect(() => {
-    setDetailCharger((prev) => (prev ? chargers.find((c) => c.id === prev.id) ?? prev : null))
+    setDetailCharger((prev) => {
+      if (!prev) return null
+      const next = isCluster(prev) ? chargers.find((c) => c.id === prev.id) : findCharger(chargers, prev.id)
+      return next ?? prev
+    })
   }, [chargers])
+
+  // What the detail shows: always priced for the user's own session, also when it
+  // was opened from a link and never went through the list's ranking.
+  const detail = useMemo(
+    () => (detailCharger ? rankChargers([detailCharger], props.settings, new Date(), 1)[0] : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [detailCharger, props.settings, fxReady],
+  )
 
   // Apply the URL to the map + open charger on load and on back/forward.
   useEffect(() => {
+    const seq = ++detailSeq.current
     if (props.route.center) {
       setView({ to: [props.route.center.lat, props.route.center.lon], zoom: props.route.center.zoom })
       setViewNonce((n) => n + 1)
@@ -192,7 +244,7 @@ export function FindPage(props: {
     }
     detailOpenRef.current = true
     setSelectedId(id)
-    const inList = candidatesRef.current.find((c) => c.id === id)
+    const inList = findCharger(candidatesRef.current, id)
     if (inList) {
       setDetailCharger(inList)
       setFocusNonce((n) => n + 1)
@@ -200,6 +252,7 @@ export function FindPage(props: {
       api
         .charger(id, originRef.current[0], originRef.current[1], props.settings.car.usableKWh, props.settings.car.consumptionKWh100)
         .then((c) => {
+          if (seq !== detailSeq.current) return
           setDetailCharger(c)
           setView({ to: [c.lat, c.lon] })
           setViewNonce((n) => n + 1)
@@ -211,38 +264,27 @@ export function FindPage(props: {
 
   function select(id: number, charger?: Charger) {
     const c = charger ?? chargers.find((x) => x.id === id) ?? null
+    detailSeq.current++
     detailOpenRef.current = true
     setSelectedId(id)
     setDetailCharger(c)
     setFocusNonce((n) => n + 1)
     if (c) props.onOpenCharger(c)
   }
-  // Open one charger inside a cluster: synthesise a full Charger from the cluster
-  // representative (shared location/power/price) + the member's own id/status, so
-  // the detail view works without another round-trip.
+  // Open one charger inside a cluster; no round-trip needed.
   function selectMember(rep: Charger, m: ClusterMember) {
-    select(m.id, {
-      ...rep,
-      id: m.id,
-      evse_uid: m.evse_uid,
-      available_count: m.status === 'free' ? 1 : 0,
-      availability_stale: m.status === 'unknown',
-      status_updated_at: m.status === 'unknown' ? null : rep.status_updated_at,
-      group_total: undefined,
-      group_available: undefined,
-      group_busy: undefined,
-      members: undefined,
-    })
+    select(m.id, memberView(rep, m))
   }
   function closeDetail() {
+    detailSeq.current++
     detailOpenRef.current = false
     setDetailCharger(null)
     setSelectedId(null)
     props.onCloseCharger()
   }
 
-  function onViewport(lat: number, lon: number, _r: number, zoom: number) {
-    setVp({ lat, lon })
+  function onViewport(lat: number, lon: number, radiusM: number, zoom: number) {
+    setVp({ lat, lon, radiusM })
     // Reflect the map position in the URL — but not while a charger detail owns
     // the URL (/charger/{id}).
     if (!detailOpenRef.current) props.onCenter({ lat, lon, zoom })
@@ -252,7 +294,11 @@ export function FindPage(props: {
   const focus: [number, number] | null = detailCharger ? [detailCharger.lat, detailCharger.lon] : null
   // Keep the selected charger's marker on the map even if it left the results.
   const mapChargers =
-    detailCharger && !chargers.some((c) => c.id === detailCharger.id) ? [...chargers, detailCharger] : chargers
+    detail && !chargers.some((c) => c.id === detail.id) ? [...chargers, detail] : chargers
+
+  const routeLine = useMemo(() => (route ? route.points.map((p) => [p.lat, p.lon] as [number, number]) : null), [route])
+  // Offered once the map has moved well away from where the list was searched.
+  const canSearchArea = !tripTo && vp != null && distanceM([vp.lat, vp.lon], origin) > Math.max(1000, vp.radiusM / 2)
 
   return (
     <div className="find">
@@ -274,12 +320,16 @@ export function FindPage(props: {
         onSelect={select}
         onViewport={onViewport}
         onPick={(lat, lon) => setManualOrigin([lat, lon])}
-        route={route ? route.points.map((p) => [p.lat, p.lon] as [number, number]) : null}
+        route={routeLine}
         dest={tripTo ? [tripTo.lat, tripTo.lon] : null}
         routeNonce={routeNonce}
       />
 
-      {!hasFix && <div className="map-hint">{t('find.tapHint')}</div>}
+      {canSearchArea ? (
+        <button className="map-hint map-search" onClick={() => setManualOrigin([vp.lat, vp.lon])}>{t('find.searchArea')}</button>
+      ) : (
+        !hasFix && <div className="map-hint">{t('find.tapHint')}</div>
+      )}
 
       <div className={`sheet ${expanded ? 'expanded' : ''}`}>
         <div className="handle"><button aria-label="toggle list" onClick={() => setExpanded((e) => !e)} /></div>
@@ -297,13 +347,14 @@ export function FindPage(props: {
             <div className="state">{props.filters.available ? t('find.emptyAvailable') : t('find.empty')}</div>
           )}
           {chargers.map((c) => {
-            const isCluster = (c.group_total ?? 0) > 1
-            const open = isCluster && openClusters[c.id]
+            const cluster = isCluster(c)
+            const open = cluster && openClusters[c.id]
             return (
               <div key={c.id} className="row-group">
                 <button
                   className={`row ${c.id === selectedId ? 'sel' : ''}`}
-                  onClick={() => (isCluster ? setOpenClusters((m) => ({ ...m, [c.id]: !m[c.id] })) : select(c.id))}
+                  aria-expanded={cluster ? !!open : undefined}
+                  onClick={() => (cluster ? setOpenClusters((m) => ({ ...m, [c.id]: !m[c.id] })) : select(c.id))}
                 >
                   <span className="price">
                     {eur(priceOf(c))}
@@ -318,7 +369,7 @@ export function FindPage(props: {
                     </div>
                   </span>
                   <span className="right">
-                    {isCluster ? (
+                    {cluster ? (
                       <span className="cluster-count">
                         <span className="free">{c.group_available ?? 0}</span>/{c.group_total} {t('find.free')}
                         <span className="chev">{open ? '▾' : '▸'}</span>
@@ -347,9 +398,9 @@ export function FindPage(props: {
         </div>
       </div>
 
-      {detailCharger && (
+      {detail && (
         <Suspense fallback={null}>
-          <ChargerDetail charger={detailCharger} onClose={closeDetail} />
+          <ChargerDetail charger={detail} onClose={closeDetail} />
         </Suspense>
       )}
     </div>

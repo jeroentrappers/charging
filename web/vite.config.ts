@@ -9,7 +9,10 @@ export default defineConfig({
   plugins: [
     react(),
     VitePWA({
-      registerType: 'autoUpdate',
+      // A new version waits until the user accepts it; src/pwa.ts registers the
+      // worker and offers the update.
+      registerType: 'prompt',
+      injectRegister: false,
       includeAssets: ['icon.svg'],
       manifest: {
         name: 'Charging — cheapest EV charger nearby',
@@ -28,15 +31,24 @@ export default defineConfig({
         // The API is served same-origin under /api (reverse proxy). Without this,
         // the SW's SPA fallback would intercept browser navigations to /api/docs,
         // /api/openapi.yaml, /api/export/… and render the PWA shell instead.
-        navigateFallbackDenylist: [/^\/api\//],
+        // /admin must come from the server: it has its own Content-Security-Policy.
+        navigateFallbackDenylist: [/^\/api\//, /^\/admin$/],
+        importScripts: ['/sw-migrate.js'],
         // config.js is generated at container startup, so it must NOT be
-        // precached (its build-time bytes are a dev placeholder).
-        globIgnores: ['**/config.js'],
+        // precached (its build-time bytes are a dev placeholder). The charts and
+        // the admin page are large or rare: fetched (and then cached) on use.
+        globIgnores: ['**/config.js', '**/sw-migrate.js', '**/PriceChart-*.js', '**/AdminAnalyticsPage-*.js'],
         runtimeCaching: [
           {
             urlPattern: ({ url }) => url.pathname === '/config.js',
             handler: 'StaleWhileRevalidate',
             options: { cacheName: 'runtime-config' },
+          },
+          {
+            // Hashed, so never stale. Only reached for what isn't precached.
+            urlPattern: ({ url, sameOrigin }) => sameOrigin && url.pathname.startsWith('/assets/'),
+            handler: 'CacheFirst',
+            options: { cacheName: 'assets', expiration: { maxEntries: 20 } },
           },
           {
             urlPattern: ({ url }) => /\/(chargers|sessions|stats)\b/.test(url.pathname),

@@ -4,80 +4,19 @@
 // charging profile / detour re-ranks instantly with no network round-trip.
 //
 // KEEP IN SYNC with internal/pricing/pricing.go + profiles.go (the canonical
-// implementation): evaluate/customPrice/detour must match the server's
+// implementation): evaluate (tariff.ts)/customPrice/detour must match the server's
 // /chargers/cheapest. (Two deliberate client-only refinements the server
 // doesn't apply: membership/MSP pricing below, and the car's AC/DC max-power cap
 // in customPrice — the server only gets usable_kWh + consumption, not max powers.)
 import { fxRatesCached } from './api'
-import type { Charger, TariffStruct, TariffElement, TariffRestrictions } from './api'
+import type { Charger } from './api'
 import type { Settings } from './settings'
+import { evaluate, type TariffStruct } from './tariff'
 import { MSPS, flatSessionPrice, markupSessionPrice } from './msps'
 
 const EFF_AC = 0.89
 const EFF_DC = 0.94
 const DC_TAPER = 0.73
-
-interface Session { kWh: number; power: number; avgPower: number; at: Date }
-
-function duration(s: Session): number {
-  const p = s.avgPower > 0 ? s.avgPower : s.power
-  return p > 0 ? s.kWh / p : 0
-}
-
-function parseHM(s: string | undefined, def: number): number {
-  if (!s || !s.includes(':')) return def
-  const [h, m] = s.split(':')
-  const hh = Number(h), mm = Number(m)
-  if (!Number.isFinite(hh) || !Number.isFinite(mm)) return def
-  return hh * 60 + mm
-}
-
-function withinTimeOfDay(start: string | undefined, end: string | undefined, at: Date): boolean {
-  if (!start && !end) return true
-  const cur = at.getHours() * 60 + at.getMinutes()
-  const s = parseHM(start, 0)
-  const e = parseHM(end, 24 * 60)
-  return e <= s ? cur >= s || cur < e : cur >= s && cur < e // overnight if e<=s
-}
-
-const DAYS = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY']
-
-function matches(r: TariffRestrictions | undefined, s: Session, hours: number): boolean {
-  if (!r) return true
-  if (r.day_of_week?.length && !r.day_of_week.some((d) => d.trim().toUpperCase() === DAYS[s.at.getDay()])) return false
-  if (!withinTimeOfDay(r.start_time, r.end_time, s.at)) return false
-  if (r.min_kwh != null && s.kWh < r.min_kwh) return false
-  if (r.max_kwh != null && s.kWh > r.max_kwh) return false
-  if (r.min_power != null && s.power < r.min_power) return false
-  if (r.max_power != null && s.power > r.max_power) return false
-  const secs = hours * 3600
-  if (r.min_duration != null && secs < r.min_duration) return false
-  if (r.max_duration != null && secs > r.max_duration) return false
-  return true
-}
-
-function firstPrice(t: TariffStruct, s: Session, hours: number, dim: string): number | null {
-  for (const el of t.elements as TariffElement[]) {
-    if (!matches(el.restrictions, s, hours)) continue
-    for (const pc of el.price_components) if (pc.type === dim) return pc.price
-  }
-  return null
-}
-
-// evaluate mirrors pricing.Evaluate: first matching element per dimension;
-// ENERGY×kWh + FLAT + TIME×hours. PARKING_TIME excluded.
-function evaluate(t: TariffStruct, s: Session): number | null {
-  const hours = duration(s)
-  const e = firstPrice(t, s, hours, 'ENERGY')
-  const f = firstPrice(t, s, hours, 'FLAT')
-  const tm = firstPrice(t, s, hours, 'TIME')
-  if (e == null && f == null && tm == null) return null
-  let total = 0
-  if (e != null) total += e * s.kWh
-  if (f != null) total += f
-  if (tm != null) total += tm * hours
-  return total
-}
 
 // customPrice mirrors pricing.CustomPriceAt: a user-defined session (energy +
 // optional power cap). powerKW <= 0 means "as fast as the charger allows".

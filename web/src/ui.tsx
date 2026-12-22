@@ -79,8 +79,11 @@ export function priceColor(p: number | null, min: number, max: number): string {
   return `hsl(${hue} 70% 42%)`
 }
 
+// The price of the user's own session, or null when this charger can't be priced
+// for it. comparable_price_eur is a different (reference) session, so it must not
+// stand in here unlabelled.
 export function priceOf(c: Charger): number | null {
-  return c.session_price_eur ?? c.comparable_price_eur
+  return c.session_price_eur ?? null
 }
 
 export function AvailBadge({ a }: { a: Avail }) {

@@ -511,3 +511,24 @@ table.matrix tr.warn td { color: var(--amber); font-weight: 700; }
   border-top: 1px solid var(--border, #e2e8f0);
   background: #fff;
 }
+
+/* ---- sortable header buttons ---- */
+.th-btn { border: 0; background: transparent; padding: 0; margin: 0; font: inherit; color: inherit; letter-spacing: inherit; text-transform: inherit; text-align: inherit; cursor: pointer; }
+.th-btn:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; border-radius: 3px; }
+
+/* ---- "search this area" ---- */
+.map-search { pointer-events: auto; cursor: pointer; border: 0; font-family: inherit; color: #0f172a; white-space: nowrap; }
+
+/* ---- destination search button ---- */
+.dest-go { border: 0; background: transparent; padding: 4px 6px; cursor: pointer; font-size: 13px; }
+.dest-go:disabled { opacity: .4; cursor: default; }
+.trip-none { padding: 8px 12px; font-size: 13px; color: var(--muted); }
+
+/* ---- update prompt + crash screen ---- */
+.update-toast {
+  position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(16px + var(--safe-b)); z-index: 2000;
+  display: flex; align-items: center; gap: 10px; max-width: calc(100vw - 24px);
+  padding: 8px 12px; font-size: 13px; color: var(--ink); background: var(--surface);
+  border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow);
+}
+.app-error { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; text-align: center; color: var(--ink); background: var(--bg); }

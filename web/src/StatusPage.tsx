@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api, type SourceHealth, type StatusResponse } from './api'
+import { SortHeader } from './SortHeader'
 
 // Location-only sources (no live status, no price feed) — their missing
 // freshness is expected, not a fault, so render it neutral. Mirrors the server's
@@ -146,23 +147,16 @@ export function StatusPage() {
   const now = Date.now()
   const generated = new Date(data.generated).toLocaleString()
 
-  // Header cell: click cycles column → reversed → back to server order.
-  const TH = ({ k, label, num }: { k: SortKey; label: string; num?: boolean }) => {
-    const active = sort?.key === k
-    const arrow = active ? (sort!.dir === 1 ? ' ▲' : ' ▼') : ''
-    const onClick = () => {
-      const first = DESC_FIRST.has(k) ? -1 : 1
-      if (!active) setSort({ key: k, dir: first as 1 | -1 })
-      else if (sort!.dir === first) setSort({ key: k, dir: -first as 1 | -1 })
-      else setSort(null)
-    }
-    return (
-      <th className={`sortable${num ? ' num' : ''}${active ? ' sorted' : ''}`} onClick={onClick} role="button" tabIndex={0}
-          onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && onClick()}>
-        {label}{arrow}
-      </th>
-    )
+  // Header click cycles the column → reversed → back to server order.
+  const onSort = (k: SortKey) => {
+    const first = DESC_FIRST.has(k) ? -1 : 1
+    if (sort?.key !== k) setSort({ key: k, dir: first })
+    else if (sort.dir === first) setSort({ key: k, dir: first === 1 ? -1 : 1 })
+    else setSort(null)
   }
+  const th = (k: SortKey, label: string, num?: boolean) => (
+    <SortHeader k={k} label={label} num={num} dir={sort?.key === k ? sort.dir : null} onSort={onSort} />
+  )
 
   return (
     <div className="status-page">
@@ -188,16 +182,16 @@ export function StatusPage() {
           <table className="status-table">
             <thead>
               <tr>
-                <TH k="source" label={t('status.colSource')} />
-                <TH k="type" label={t('status.colType')} />
-                <TH k="mode" label={t('status.colMode')} />
-                <TH k="poll" label={t('status.colPoll')} />
-                <TH k="country" label={t('status.colCountry')} />
-                <TH k="chargers" label={t('status.colChargers')} num />
-                <TH k="priced" label={t('status.colPriced')} num />
-                <TH k="avail" label={t('status.colAvail')} num />
-                <TH k="status" label={t('status.colStatus')} />
-                <TH k="price" label={t('status.colPrice')} />
+                {th('source', t('status.colSource'))}
+                {th('type', t('status.colType'))}
+                {th('mode', t('status.colMode'))}
+                {th('poll', t('status.colPoll'))}
+                {th('country', t('status.colCountry'))}
+                {th('chargers', t('status.colChargers'), true)}
+                {th('priced', t('status.colPriced'), true)}
+                {th('avail', t('status.colAvail'), true)}
+                {th('status', t('status.colStatus'))}
+                {th('price', t('status.colPrice'))}
               </tr>
             </thead>
             <tbody>

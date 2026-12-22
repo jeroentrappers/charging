@@ -13,6 +13,8 @@ const BASE = (runtimeBase || import.meta.env.VITE_API_BASE || 'http://localhost:
 // links like the interactive docs.
 export const API_BASE = BASE
 
+import type { TariffStruct } from './tariff'
+
 export interface Charger {
   id: number
   cpo_id: string
@@ -84,36 +86,7 @@ export interface SessionProfile {
   metered_kwh: number
 }
 
-export interface TariffComponent {
-  type: string // ENERGY | FLAT | TIME | PARKING_TIME | CONGESTION_TIME (Tesla)
-  price: number
-  step_size: number
-}
-export interface TariffRestrictions {
-  start_time?: string
-  end_time?: string
-  start_date?: string
-  end_date?: string
-  min_kwh?: number
-  max_kwh?: number
-  min_power?: number
-  max_power?: number
-  min_duration?: number
-  max_duration?: number
-  day_of_week?: string[]
-  // Tesla extensions (not OCPI 2.2.1) scoping its CONGESTION_TIME fee
-  min_vehicle_soc?: number
-  min_congestion_threshold?: number
-}
-export interface TariffElement {
-  price_components: TariffComponent[]
-  restrictions?: TariffRestrictions
-}
-export interface TariffStruct {
-  ocpi_id?: string
-  currency: string
-  elements: TariffElement[]
-}
+export type { TariffComponent, TariffElement, TariffRestrictions, TariffStruct } from './tariff'
 
 export interface PricePoint {
   comparable_price_eur: number | null
@@ -213,14 +186,14 @@ export interface ChargerListResponse {
   results: ChargerListRow[]
 }
 
-async function get<T>(path: string, params?: Record<string, string | number | boolean | undefined>): Promise<T> {
+async function get<T>(path: string, params?: Record<string, string | number | boolean | undefined>, signal?: AbortSignal): Promise<T> {
   const url = new URL(BASE + path)
   if (params) {
     for (const [k, v] of Object.entries(params)) {
       if (v !== undefined && v !== '' && v !== false) url.searchParams.set(k, String(v))
     }
   }
-  const res = await fetch(url.toString())
+  const res = await fetch(url.toString(), { signal })
   if (!res.ok) throw new Error(`API ${res.status}`)
   return res.json() as Promise<T>
 }
@@ -422,12 +395,12 @@ export const api = {
   cheapest: (p: CheapestParams) =>
     get<{ results: Charger[]; count: number }>('/chargers/cheapest', { ...p }),
   // Geo-only candidates (with structured tariffs) for client-side pricing/ranking.
-  nearby: (p: NearbyParams) =>
-    get<{ results: Charger[]; count: number }>('/chargers/nearby', { ...p }),
+  nearby: (p: NearbyParams, signal?: AbortSignal) =>
+    get<{ results: Charger[]; count: number }>('/chargers/nearby', { ...p }, signal),
   // Corridor search: chargers along the driving route from→to (off-route
   // distance in distance_m), plus the route polyline to draw.
-  alongRoute: (p: AlongRouteParams) =>
-    get<{ route: RouteGeometry | null; results: Charger[]; count: number }>('/chargers/along-route', { ...p }),
+  alongRoute: (p: AlongRouteParams, signal?: AbortSignal) =>
+    get<{ route: RouteGeometry | null; results: Charger[]; count: number }>('/chargers/along-route', { ...p }, signal),
   sessions: () => get<{ sessions: SessionProfile[] }>('/sessions'),
   priceHistory: (id: number) =>
     get<{ charger_id: number; history: PricePoint[] }>(`/chargers/${id}/price-history`),

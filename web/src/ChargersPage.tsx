@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api, type ChargerListParams, type ChargerListRow, type SourceHealth, type StatusResponse } from './api'
+import { SortHeader } from './SortHeader'
 import { eur, plugLabel, sourceConfidence } from './ui'
 
 type SortKey = 'id' | 'name' | 'city' | 'power' | 'plug' | 'current' | 'price' | 'available' | 'source' | 'updated'
@@ -160,28 +161,21 @@ export function ChargersPage() {
   const showingFrom = total === 0 ? 0 : (page - 1) * pageSize + 1
   const showingTo = Math.min(total, page * pageSize)
 
-  // Header cell: click cycles the column → reversed → back to server order.
-  const TH = ({ k, label, num }: { k: SortKey; label: string; num?: boolean }) => {
-    const active = sort === k
-    const arrow = active ? (desc ? ' ▼' : ' ▲') : ''
-    const onClick = () => {
-      if (!active) {
-        setSort(k)
-        setDesc(DESC_FIRST.has(k))
-      } else if (desc === DESC_FIRST.has(k)) {
-        setDesc(!desc)
-      } else {
-        setSort('id')
-        setDesc(false)
-      }
+  // Header click cycles the column → reversed → back to server order.
+  const onSort = (k: SortKey) => {
+    if (sort !== k) {
+      setSort(k)
+      setDesc(DESC_FIRST.has(k))
+    } else if (desc === DESC_FIRST.has(k)) {
+      setDesc(!desc)
+    } else {
+      setSort('id')
+      setDesc(false)
     }
-    return (
-      <th className={`sortable${num ? ' num' : ''}${active ? ' sorted' : ''}`} onClick={onClick} role="button" tabIndex={0}
-          onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && onClick()}>
-        {label}{arrow}
-      </th>
-    )
   }
+  const th = (k: SortKey, label: string, num?: boolean) => (
+    <SortHeader k={k} label={label} num={num} dir={sort === k ? (desc ? -1 : 1) : null} onSort={onSort} />
+  )
 
   const activeSource = sources.find((s) => s.id === filters.source)
 
@@ -321,16 +315,16 @@ export function ChargersPage() {
             <table className="chargers-table">
               <thead>
                 <tr>
-                  <TH k="id" label={t('chargers.colId')} num />
-                  <TH k="name" label={t('chargers.colName')} />
-                  <TH k="city" label={t('chargers.colCity')} />
-                  <TH k="source" label={t('chargers.colSource')} />
-                  <TH k="current" label={t('chargers.colCurrent')} />
-                  <TH k="plug" label={t('chargers.colPlug')} />
-                  <TH k="power" label={t('chargers.colPower')} num />
-                  <TH k="price" label={t('chargers.colPrice')} num />
-                  <TH k="available" label={t('chargers.colAvailable')} num />
-                  <TH k="updated" label={t('chargers.colUpdated')} />
+                  {th('id', t('chargers.colId'), true)}
+                  {th('name', t('chargers.colName'))}
+                  {th('city', t('chargers.colCity'))}
+                  {th('source', t('chargers.colSource'))}
+                  {th('current', t('chargers.colCurrent'))}
+                  {th('plug', t('chargers.colPlug'))}
+                  {th('power', t('chargers.colPower'), true)}
+                  {th('price', t('chargers.colPrice'), true)}
+                  {th('available', t('chargers.colAvailable'), true)}
+                  {th('updated', t('chargers.colUpdated'))}
                 </tr>
               </thead>
               <tbody>

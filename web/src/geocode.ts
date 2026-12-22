@@ -1,5 +1,6 @@
 // Lightweight place search for the trip destination, via the public OSM
-// Nominatim service. Low-volume, interactive use only (debounced in the UI).
+// Nominatim service. Only ever on submit: the usage policy forbids
+// client-side autocomplete.
 // Biased to Belgium; falls back to anywhere if nothing matches.
 export interface Place {
   label: string

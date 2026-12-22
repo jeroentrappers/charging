@@ -1,4 +1,9 @@
 {
+  "app": {
+    "updateReady": "Une nouvelle version est disponible.",
+    "reload": "Recharger",
+    "error": "Une erreur est survenue. Rechargez pour continuer."
+  },
   "nav": {
     "find": "Rechercher",
     "insights": "Analyses",
@@ -102,7 +107,8 @@
     "emptyAvailable": "Aucune borne libre à proximité. Désactivez « Disponible maintenant ».",
     "empty": "Aucune borne trouvée à proximité.",
     "caveat": "Prix à l'acte (sans abonnement) — votre carte de recharge peut différer. Données : transportdata.be / AFIR.",
-    "alongRoute": "le long de votre trajet"
+    "alongRoute": "le long de votre trajet",
+    "searchArea": "Rechercher dans cette zone"
   },
   "avail": {
     "free": "Libre",
@@ -135,7 +141,8 @@
     "payConnected": "Payant pendant le branchement",
     "freeConnected": "Gratuit pendant le branchement",
     "priceConfirmed": "Prix confirmé {{ago}}",
-    "viaSource": "via {{source}}"
+    "viaSource": "via {{source}}",
+    "referencePrice": "Prix de référence (10→80 %)"
   },
   "comp": {
     "ENERGY": "Énergie",
@@ -270,7 +277,9 @@
     "addDestination": "Ajouter une destination…",
     "distance": "{{km}} km · {{min}} min",
     "range": "autonomie ~{{km}} km",
-    "clear": "Effacer la destination"
+    "clear": "Effacer la destination",
+    "search": "Rechercher",
+    "noResults": "Aucun lieu trouvé"
   },
   "chargers": {
     "title": "Toutes les bornes",

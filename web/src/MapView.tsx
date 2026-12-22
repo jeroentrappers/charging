@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { MutableRefObject } from 'react'
 import { MapContainer, TileLayer, CircleMarker, Circle, Marker, Polyline, useMap, useMapEvents } from 'react-leaflet'
 import L from 'leaflet'
@@ -20,6 +20,10 @@ function loadGL(): Promise<void> {
       maplibregl.addProtocol('pmtiles', new pm.Protocol().tile)
       ;(window as unknown as { maplibregl?: unknown }).maplibregl = maplibregl
     })()
+    // A failed load must not stick: let the next map try again.
+    glReady.catch(() => {
+      glReady = null
+    })
   }
   return glReady
 }
@@ -27,7 +31,8 @@ function loadGL(): Promise<void> {
 // Basemap: the self-hosted vector tiles (tiles.appmire.be, theme-matched) when a
 // key is configured, rendered as a MapLibre GL layer *under* the Leaflet markers
 // so the price pins / route / origin overlays are untouched. Falls back to raster
-// OpenStreetMap otherwise (dev, or no key).
+// OpenStreetMap otherwise (dev, no key, or when the vector map can't start: chunk
+// or style unreachable, no WebGL).
 // Track the effective theme (reflected on <html data-theme>) so the vector
 // basemap can swap between the light/dark styles when the user toggles it.
 function useDarkTheme(): boolean {
@@ -43,41 +48,72 @@ function useDarkTheme(): boolean {
   return dark
 }
 
+type GLLayer = L.Layer & { getMaplibreMap: () => { on: (event: string, fn: () => void) => void } }
+
 function Basemap({ dark }: { dark: boolean }) {
   const map = useMap()
+  const [failed, setFailed] = useState(false)
   useEffect(() => {
-    if (!hasVectorTiles) return
-    let layer: L.Layer | null = null
+    if (!hasVectorTiles || failed) return
+    let layer: GLLayer | null = null
     let cancelled = false
     loadGL().then(() => {
       if (cancelled) return
-      layer = (L as unknown as { maplibreGL: (o: { style: string }) => L.Layer }).maplibreGL({
+      layer = (L as unknown as { maplibreGL: (o: { style: string }) => GLLayer }).maplibreGL({
         style: styleUrl(dark),
       })
       layer.addTo(map)
+      // Errors before the style is there mean no map at all; later ones are
+      // single tiles.
+      const gl = layer.getMaplibreMap()
+      let styled = false
+      gl.on('style.load', () => {
+        styled = true
+      })
+      gl.on('error', () => {
+        if (!styled && !cancelled) setFailed(true)
+      })
+    }).catch(() => {
+      if (!cancelled) setFailed(true)
     })
     return () => {
       cancelled = true
       if (layer) map.removeLayer(layer)
     }
-  }, [map, dark])
-  if (hasVectorTiles) return null
+  }, [map, dark, failed])
+  if (hasVectorTiles && !failed) return null
   return <TileLayer attribution="&copy; OpenStreetMap" url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
 }
 
 // A color-coded price pill anchored on the charger's coordinate. Showing the
 // price right on the map (not just a dot) makes the cheapest options pop before
 // the user even reads the list.
-function pricePin(c: Charger, color: string, sel: boolean): L.DivIcon {
-  const p = priceOf(c)
-  const label = p == null ? '–' : `€${Math.round(p)}`
-  const cls = ['price-pin', sel && 'sel', c.avoid && 'avoid', c.availability_stale && 'stale'].filter(Boolean).join(' ')
-  return L.divIcon({
-    className: 'price-pin-icon',
-    html: `<span class="${cls}" style="background:${color}">${label}</span>`,
-    iconSize: [0, 0],
-  })
-}
+// Memoised on plain values: a new icon makes Leaflet rebuild the pin's DOM, and
+// the page re-renders on every pan.
+const ChargerMarker = memo(function ChargerMarker(props: {
+  id: number
+  lat: number
+  lon: number
+  label: string
+  color: string
+  cls: string
+  sel: boolean
+  onClick: (id: number) => void
+}) {
+  const { id, lat, lon, label, color, cls, onClick } = props
+  const position = useMemo<[number, number]>(() => [lat, lon], [lat, lon])
+  const icon = useMemo(
+    () =>
+      L.divIcon({
+        className: 'price-pin-icon',
+        html: `<span class="${cls}" style="background:${color}">${label}</span>`,
+        iconSize: [0, 0],
+      }),
+    [cls, color, label],
+  )
+  const handlers = useMemo(() => ({ click: () => onClick(id) }), [id, onClick])
+  return <Marker position={position} icon={icon} zIndexOffset={props.sel ? 1000 : 0} eventHandlers={handlers} />
+})
 
 // Keeps Leaflet's internal size in sync when the map container resizes (the
 // mobile split, orientation changes) — otherwise tiles grey out.
@@ -96,7 +132,7 @@ function AutoResize() {
 // updates move the pin without yanking the map while the user is panning.
 function RecenterOnNonce({ to, nonce }: { to: [number, number] | null; nonce: number }) {
   const map = useMap()
-  const last = useRef(-1)
+  const last = useRef(nonce) // only a change recenters, not the first fix itself
   useEffect(() => {
     if (!to || nonce === last.current) return
     last.current = nonce
@@ -203,6 +239,12 @@ export function MapView(props: {
   routeNonce?: number // bumps when a new route loads, to fit bounds
 }) {
   const markerClick = useRef(0)
+  const onSelect = useRef(props.onSelect)
+  onSelect.current = props.onSelect
+  const onMarker = useCallback((id: number) => {
+    markerClick.current = Date.now()
+    onSelect.current(id)
+  }, [])
   const dark = useDarkTheme()
   const [min, max] = useMemo(() => {
     const ps = props.chargers.map(priceOf).filter((p): p is number => p != null)
@@ -249,18 +291,18 @@ export function MapView(props: {
 
         {props.chargers.map((c) => {
           const sel = c.id === props.selectedId
+          const p = priceOf(c)
           return (
-            <Marker
+            <ChargerMarker
               key={c.id}
-              position={[c.lat, c.lon]}
-              icon={pricePin(c, priceColor(priceOf(c), min, max), sel)}
-              zIndexOffset={sel ? 1000 : 0}
-              eventHandlers={{
-                click: () => {
-                  markerClick.current = Date.now()
-                  props.onSelect(c.id)
-                },
-              }}
+              id={c.id}
+              lat={c.lat}
+              lon={c.lon}
+              label={p == null ? '–' : `€${Math.round(p)}`}
+              color={priceColor(p, min, max)}
+              cls={['price-pin', sel && 'sel', c.avoid && 'avoid', c.availability_stale && 'stale'].filter(Boolean).join(' ')}
+              sel={sel}
+              onClick={onMarker}
             />
           )
         })}

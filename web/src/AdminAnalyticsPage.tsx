@@ -1,15 +1,27 @@
-import { useEffect, useState } from 'react'
-import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer } from 'recharts'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { fetchAnalytics, fetchNginxReport, type AnalyticsSummary } from './api'
 
+const PriceChart = lazy(() => import('./PriceChart'))
+
 const TOKEN_KEY = 'charging.admin'
+
+// The token lives in sessionStorage, so it goes away with the tab. Earlier
+// versions kept it in localStorage: take it over once and remove it there.
+function storedToken(): string {
+  const old = localStorage.getItem(TOKEN_KEY)
+  if (old) {
+    sessionStorage.setItem(TOKEN_KEY, old)
+    localStorage.removeItem(TOKEN_KEY)
+  }
+  return sessionStorage.getItem(TOKEN_KEY) || ''
+}
 const WINDOWS = [1, 7, 30, 90]
 
 // AdminAnalyticsPage renders the first-party analytics rollup. Admin-only: it
-// prompts for the ADMIN_TOKEN (kept in localStorage) and calls /admin/analytics
+// prompts for the ADMIN_TOKEN (kept for the tab's session) and calls /admin/analytics
 // with it. Not linked from the nav — reached directly at /admin.
 export function AdminAnalyticsPage() {
-  const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY) || '')
+  const [token, setToken] = useState(storedToken)
   const [input, setInput] = useState('')
   const [view, setView] = useState<'overview' | 'traffic'>('overview')
   const [days, setDays] = useState(7)
@@ -20,7 +32,7 @@ export function AdminAnalyticsPage() {
 
   function onAuthError(e: Error, what: string) {
     if (String(e.message).includes('401')) {
-      localStorage.removeItem(TOKEN_KEY)
+      sessionStorage.removeItem(TOKEN_KEY)
       setToken('')
       setErr('Invalid or expired admin token.')
     } else {
@@ -52,7 +64,7 @@ export function AdminAnalyticsPage() {
     e.preventDefault()
     const t = input.trim()
     if (!t) return
-    localStorage.setItem(TOKEN_KEY, t)
+    sessionStorage.setItem(TOKEN_KEY, t)
     setToken(t)
     setInput('')
   }
@@ -88,7 +100,7 @@ export function AdminAnalyticsPage() {
           <button
             className="link"
             onClick={() => {
-              localStorage.removeItem(TOKEN_KEY)
+              sessionStorage.removeItem(TOKEN_KEY)
               setToken('')
             }}
           >
@@ -102,8 +114,10 @@ export function AdminAnalyticsPage() {
         <div className="state"><div className="spinner" />loading…</div>
       )}
 
+      {/* The report is built from request logs, which anyone can write to. No
+          allow-same-origin: its scripts must not reach this page or the token. */}
       {view === 'traffic' && report !== null && (
-        <iframe title="nginx traffic" className="admin-traffic" srcDoc={report} sandbox="allow-scripts allow-same-origin" />
+        <iframe title="nginx traffic" className="admin-traffic" srcDoc={report} sandbox="allow-scripts" />
       )}
 
       {view === 'overview' && data && (
@@ -116,14 +130,9 @@ export function AdminAnalyticsPage() {
 
           {chart.length > 0 && (
             <div className="admin-chart">
-              <ResponsiveContainer width="100%" height={200}>
-                <LineChart data={chart} margin={{ top: 8, right: 8, bottom: 0, left: -16 }}>
-                  <XAxis dataKey="day" fontSize={11} />
-                  <YAxis fontSize={11} allowDecimals={false} />
-                  <Tooltip />
-                  <Line type="monotone" dataKey="count" stroke="#15803d" strokeWidth={2} dot={false} />
-                </LineChart>
-              </ResponsiveContainer>
+              <Suspense fallback={null}>
+                <PriceChart data={chart} x="day" y="count" height={200} allowDecimals={false} />
+              </Suspense>
             </div>
           )}
 
