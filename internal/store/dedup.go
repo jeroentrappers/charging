@@ -9,21 +9,30 @@ import "context"
 // double-count chargers that several feeds cover. Returns the number now
 // superseded. Driven from the (smaller) richer set for speed; run periodically
 // (before each full export), not per-request.
+//
+// Only rows whose flag changes are written: clearing and setting it on all of
+// them rewrote some 170k rows twice per export, and until the second statement
+// finished every duplicate counted as unique.
 func (s *Store) RecomputeSuperseded(ctx context.Context) (int64, error) {
-	if _, err := s.Pool.Exec(ctx, `UPDATE charger SET superseded = false WHERE superseded`); err != nil {
-		return 0, err
-	}
-	tag, err := s.Pool.Exec(ctx, `
-		UPDATE charger reg SET superseded = true
-		FROM charger rich
-		JOIN cpo rp ON rp.id = rich.cpo_id
-		WHERE rp.source_type NOT IN (`+registerTypes+`)
-		  AND reg.cpo_id IN (SELECT id FROM cpo WHERE source_type IN (`+registerTypes+`))
-		  AND reg.id <> rich.id
-		  AND ST_DWithin(reg.geom, rich.geom, 40)
-		  AND upper(replace(COALESCE(reg.plug_type,''),'_','')) = upper(replace(COALESCE(rich.plug_type,''),'_',''))`)
-	if err != nil {
-		return 0, err
-	}
-	return tag.RowsAffected(), nil
+	var n int64
+	err := s.Pool.QueryRow(ctx, `
+		WITH dup AS MATERIALIZED (
+			SELECT DISTINCT reg.id
+			FROM charger rich
+			JOIN cpo rp ON rp.id = rich.cpo_id
+			JOIN charger reg ON ST_DWithin(reg.geom, rich.geom, 40)
+			WHERE rp.source_type NOT IN (`+registerTypes+`)
+			  AND NOT rich.retired AND NOT rich.private
+			  AND reg.cpo_id IN (SELECT id FROM cpo WHERE source_type IN (`+registerTypes+`))
+			  AND reg.id <> rich.id
+			  AND upper(replace(COALESCE(reg.plug_type,''),'_','')) = upper(replace(COALESCE(rich.plug_type,''),'_',''))
+		), stale AS (
+			UPDATE charger c SET superseded = false
+			WHERE c.superseded AND NOT EXISTS (SELECT 1 FROM dup WHERE dup.id = c.id)
+		), fresh AS (
+			UPDATE charger c SET superseded = true
+			FROM dup WHERE dup.id = c.id AND NOT c.superseded
+		)
+		SELECT count(*) FROM dup`).Scan(&n)
+	return n, err
 }

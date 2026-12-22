@@ -72,7 +72,9 @@ func (e *Engine) ingestStaticTable(ctx context.Context, cpoID string, body []byt
 	creator := mobilithekCPOID(doc.Creator)
 	defer e.mobLocks.lock(creator)()
 	e.seedAndHeartbeat(ctx, creator, doc.Operator, doc.Creator)
-	n = e.applyTable(ctx, creator, doc.Connectors, doc.Tariffs)
+	if n, err = e.applyTable(ctx, creator, doc.Connectors, doc.Tariffs); err != nil {
+		return "table", n, err // half applied: don't retire against it
+	}
 	e.Log.Info("mobilithek push ingested", "cpo", creator, "kind", "table", "connectors", len(doc.Connectors), "tariff_changes", n)
 	if creator != cpoID {
 		// The subscription id points at another publisher's table; retiring

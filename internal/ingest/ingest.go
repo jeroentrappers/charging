@@ -11,6 +11,7 @@ package ingest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"log/slog"
@@ -23,6 +24,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/appmire/charging/internal/fx"
+	"github.com/appmire/charging/internal/httperr"
 	"github.com/appmire/charging/internal/model"
 	"github.com/appmire/charging/internal/pricing"
 	"github.com/appmire/charging/internal/source"
@@ -113,32 +115,6 @@ func (e *Engine) dropImplausible(cpoID, country string, conns []model.Connector)
 	return kept
 }
 
-// seedAvailabilitySigs rebuilds a source's availability signatures from the
-// stored statuses. On error it returns nil, which only costs a full rewrite.
-func (e *Engine) seedAvailabilitySigs(ctx context.Context, cpoID string) map[string]uint64 {
-	statuses, err := e.Store.ConnectorStatuses(ctx, cpoID)
-	if err != nil {
-		e.Log.Warn("seed availability cache", "cpo", cpoID, "err", err)
-		return nil
-	}
-	m := make(map[string]uint64, len(statuses))
-	for k, status := range statuses {
-		m[k.EVSEUID+"\x00"+k.ConnectorID] = availabilitySig(model.Connector{EVSEStatus: status})
-	}
-	return m
-}
-
-// availabilitySig hashes only what an availability pass persists: the status
-// (which also drives available_count). Identity changes are deliberately ignored
-// here — they're refreshed by the daily price pass — so we write a row only when
-// a connector's actual availability changed. We keep no availability history
-// (charger_status is current-only), so skipping unchanged status loses nothing.
-func availabilitySig(c model.Connector) uint64 {
-	h := fnv.New64a()
-	h.Write([]byte(c.EVSEStatus))
-	return h.Sum64()
-}
-
 // acquire reserves a (source, kind) pass. ok is false if one is already running;
 // release frees it. Prevents concurrent passes of the same source+kind.
 func (e *Engine) acquire(cpoID, kind string) (release func(), ok bool) {
@@ -194,34 +170,32 @@ func (e *Engine) RunAvailability(ctx context.Context, src source.Source) error {
 			return 0, 0, fmt.Errorf("availability %s: %w", src.CPO.ID, err)
 		}
 		conns = e.dropImplausible(src.CPO.ID, src.CPO.Country, conns)
-		cacheKey := src.CPO.ID + "/" + KindAvailability
-		prev := e.prevSigs(cacheKey)
-		if prev == nil {
-			// First pass since start: the cache is empty, so without this every
-			// connector counts as changed and is rewritten — 226k single-row
-			// commits for DOT-NL, an hour and a half after each restart. What an
-			// availability pass writes is exactly the stored status, so the
-			// stored status is the previous signature.
-			prev = e.seedAvailabilitySigs(ctx, src.CPO.ID)
+		// Compare with what is stored, not with what this pass wrote last time:
+		// price passes, pushes and on-demand lookups write statuses too, and a
+		// remembered value hid their writes, leaving a wrong status in place
+		// until the feed's own value changed. Reading a source's statuses back
+		// takes a fraction of a second even for DOT-NL's 200k connectors.
+		stored, err := e.Store.ConnectorStatuses(ctx, src.CPO.ID)
+		if err != nil {
+			return len(conns), 0, fmt.Errorf("availability %s: stored statuses: %w", src.CPO.ID, err)
 		}
-		next := make(map[string]uint64, len(conns))
 		changed := 0
 		for _, conn := range conns {
-			k := connKey(conn)
-			sig := availabilitySig(conn) // status-only: write only on a real availability change
-			if old, ok := prev[k]; ok && old == sig {
-				next[k] = sig // unchanged status since last poll — skip the DB write
+			k := store.ConnectorKey{EVSEUID: conn.EVSEUID, ConnectorID: conn.ConnectorID}
+			// Nothing to write for a known connector whose status is unchanged,
+			// or for which the feed states none. We keep no availability history,
+			// so skipping it loses nothing.
+			if old, ok := stored[k]; ok && (conn.EVSEStatus == old || conn.EVSEStatus == "") {
 				continue
 			}
 			if _, err := e.upsertConnector(ctx, conn); err != nil {
 				e.Log.Error("upsert connector", "cpo", src.CPO.ID,
 					"evse", conn.EVSEUID, "connector", conn.ConnectorID, "err", err)
-				continue // don't cache → retry next pass
+				continue // still differs from what is stored → retried next pass
 			}
-			next[k] = sig
+			stored[k] = conn.EVSEStatus
 			changed++
 		}
-		e.storeSigs(cacheKey, next)
 		if until, ok := statusFreshUntil(src.CPO.StatusCron, time.Now()); ok && len(conns) > 0 {
 			if err := e.Store.MarkStatusFresh(ctx, src.CPO.ID, until); err != nil {
 				e.Log.Error("mark status fresh", "cpo", src.CPO.ID, "err", err)
@@ -273,7 +247,12 @@ func (e *Engine) RunPrices(ctx context.Context, src source.Source) error {
 			return full{c, t}, err
 		})
 		conns, tariffs := f.conns, f.tariffs
-		if err != nil {
+		partial := errors.Is(err, errPartialSnapshot)
+		if partial {
+			// Some of the source's requests failed: what did arrive is good, but
+			// what is missing says nothing about the chargers it concerns.
+			e.Log.Warn("partial snapshot: not retiring or withdrawing", "cpo", src.CPO.ID, "connectors", len(conns), "err", err)
+		} else if err != nil {
 			return 0, 0, fmt.Errorf("full pass %s: %w", src.CPO.ID, err)
 		}
 		// Dropped before the loop, so reconcileRetired sees them as absent and
@@ -290,7 +269,7 @@ func (e *Engine) RunPrices(ctx context.Context, src source.Source) error {
 		// pass with no tariffs at all is far more likely to be a publisher outage
 		// than every operator withdrawing its price at once. Push/delta sources
 		// are excluded outright: there, absence means "no update sent".
-		closeWithdrawn := fullSnapshotSource(src.CPO.SourceType) && len(tariffs) > 0
+		closeWithdrawn := fullSnapshotSource(src.CPO.SourceType) && len(tariffs) > 0 && !partial
 		prev := e.prevSigs(cacheKey)
 		next := make(map[string]uint64, len(conns))
 		changes := 0
@@ -310,7 +289,15 @@ func (e *Engine) RunPrices(ctx context.Context, src source.Source) error {
 				}
 			}
 			k := connKey(conn)
-			sig := connectorSig(conn, tariffHash)
+			sigHash := tariffHash
+			if sigHash == "" && closeWithdrawn {
+				// "No price, withdrawal applied" must differ from "no price, but
+				// this pass had none for anyone": otherwise an unpriced charger
+				// first seen during a tariff outage is skipped here afterwards
+				// and its withdrawn price never closes.
+				sigHash = "withdrawn"
+			}
+			sig := connectorSig(conn, sigHash)
 			if old, ok := prev[k]; ok && old == sig {
 				next[k] = sig // unchanged identity + status + tariff — skip all DB work
 				continue
@@ -351,7 +338,9 @@ func (e *Engine) RunPrices(ctx context.Context, src source.Source) error {
 		if withdrawn > 0 {
 			e.Log.Info("price withdrawn", "cpo", src.CPO.ID, "chargers", withdrawn)
 		}
-		e.reconcileRetired(ctx, src, conns)
+		if !partial {
+			e.reconcileRetired(ctx, src, conns)
+		}
 		return len(conns), changes, nil
 	})
 }
@@ -426,6 +415,9 @@ func (e *Engine) recordRun(ctx context.Context, cpoID, kind string, fn func() (r
 	// looked like a pass still running.
 	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
+	// Feed URLs can carry a credential (in the path or the query) and fetch
+	// errors quote them; the run log is shown on the public status page.
+	err = httperr.Redact(err)
 	if ferr := e.Store.FinishRun(fctx, runID, rowsSeen, changes, err); ferr != nil {
 		e.Log.Error("finish run", "cpo", cpoID, "kind", kind, "err", ferr)
 	}

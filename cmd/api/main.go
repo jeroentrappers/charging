@@ -34,6 +34,7 @@ import (
 	"github.com/appmire/charging/internal/ocpi"
 	"github.com/appmire/charging/internal/pricing"
 	"github.com/appmire/charging/internal/routing"
+	"github.com/appmire/charging/internal/safehttp"
 	"github.com/appmire/charging/internal/store"
 )
 
@@ -43,6 +44,7 @@ type server struct {
 	st                *store.Store
 	log               *slog.Logger
 	stats             *statsCache // memoizes the /stats/* analytics queries
+	totals            *statsCache // explorer totals per filter
 	vehicle           pricing.Vehicle
 	staleAfter        time.Duration
 	priceStaleAfter   time.Duration
@@ -91,9 +93,10 @@ func main() {
 	defer st.Close()
 
 	s := &server{
-		st:    st,
-		log:   log,
-		stats: newStatsCache(),
+		st:     st,
+		log:    log,
+		stats:  newStatsCache(),
+		totals: newStatsCache(),
 		vehicle: pricing.Vehicle{
 			UsableKWh:         cfg.VehicleUsableKWh,
 			ConsumptionKWh100: cfg.VehicleConsumption,
@@ -175,7 +178,7 @@ func main() {
 	// DATEX subscription registration is heavier (it makes an outbound
 	// verification call), so throttle it harder: burst 3 then ~1 / 10s.
 	s.datexLimiter = newIPLimiter(10*time.Second, 3)
-	s.datexVerifyClient = &http.Client{Timeout: 15 * time.Second}
+	s.datexVerifyClient = safehttp.Client(15 * time.Second)
 
 	// First-party analytics: non-blocking recorder + per-IP throttle on client
 	// events. The salt (daily-rotated with the date) makes visitor hashes

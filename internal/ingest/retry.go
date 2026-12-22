@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/appmire/charging/internal/httperr"
 )
 
 // fetchRetryDelays is how long to wait before each retry of a failed feed
@@ -20,7 +22,7 @@ var fetchRetryDelays = []time.Duration{20 * time.Second, 90 * time.Second}
 // EnergyVision's HTTP/2 server sent GOAWAY 32 times — each a lost pass that a
 // retry a minute later would have saved.
 func transientFetch(err error) bool {
-	if err == nil || errors.Is(err, context.Canceled) {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, errPartialSnapshot) {
 		return false
 	}
 	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.DeadlineExceeded) {
@@ -48,7 +50,7 @@ func withFetchRetry[T any](ctx context.Context, e *Engine, cpoID, kind string, f
 		if !transientFetch(err) {
 			break
 		}
-		e.Log.Warn("feed fetch failed, retrying", "cpo", cpoID, "kind", kind, "attempt", i+2, "in", d, "err", err)
+		e.Log.Warn("feed fetch failed, retrying", "cpo", cpoID, "kind", kind, "attempt", i+2, "in", d, "err", httperr.Redact(err))
 		select {
 		case <-ctx.Done():
 			return v, err

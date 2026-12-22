@@ -2,6 +2,8 @@ package ingest
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"log/slog"
 	"os"
 	"sort"
@@ -50,6 +52,7 @@ func (s *Scheduler) Run(ctx context.Context) {
 	go s.runStartupCatchup(ctx, srcs)
 	s.ensureCrawlers(ctx, srcs)
 	go s.runMobilithekReconcile(ctx)
+	go s.runReprice(ctx)
 
 	ticker := time.NewTicker(s.reloadEvery)
 	defer ticker.Stop()
@@ -61,6 +64,9 @@ func (s *Scheduler) Run(ctx context.Context) {
 			return
 		case <-ticker.C:
 			next := s.load(ctx)
+			if next == nil { // registry unreadable (database restarting): keep going
+				continue
+			}
 			if nsig := fingerprint(next); nsig != sig {
 				s.log.Info("source registry changed; rebuilding schedule",
 					"before", len(srcs), "after", len(next))
@@ -239,7 +245,10 @@ func fingerprint(srcs []source.Source) string {
 		if s.HasToken() {
 			hasTok = "1"
 		}
-		parts = append(parts, s.CPO.ID+"|"+s.CPO.PollCron+"|"+s.CPO.StatusCron+"|"+hasTok)
+		// The jobs capture the source's URL and token, so a change of either
+		// (a rotated token) must rebuild the schedule too. Only a hash is kept.
+		conn := sha256.Sum256([]byte(s.CPO.SourceType + "\x00" + s.CPO.OCPIBaseURL + "\x00" + s.Token))
+		parts = append(parts, s.CPO.ID+"|"+s.CPO.PollCron+"|"+s.CPO.StatusCron+"|"+hasTok+"|"+hex.EncodeToString(conn[:8]))
 	}
 	sort.Strings(parts)
 	return strings.Join(parts, ";")

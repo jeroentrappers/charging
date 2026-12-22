@@ -10,6 +10,7 @@ import (
 
 	"github.com/appmire/charging/internal/datex"
 	"github.com/appmire/charging/internal/model"
+	"github.com/appmire/charging/internal/store"
 )
 
 // eliso pushes a flat, non-DATEX JSON feed to the Mobilithek push endpoint: a
@@ -87,6 +88,9 @@ func (e *Engine) ingestElisoPush(ctx context.Context, p *elisoPush) (string, int
 		rows, rerr := e.Store.ChargersForEVSEAny(ctx, ev.EVSEID)
 		if rerr != nil {
 			e.Log.Error("eliso chargers-for-evse", "evse", ev.EVSEID, "err", rerr)
+			if store.Unavailable(rerr) {
+				return "eliso", n, rerr
+			}
 			continue
 		}
 		status := elisoStatus(ev.OperationalStatus, ev.AvailabilityStatus)
@@ -98,6 +102,9 @@ func (e *Engine) ingestElisoPush(ctx context.Context, p *elisoPush) (string, int
 		for _, row := range rows {
 			if serr := e.Store.UpsertStatus(ctx, row.ID, status, avail); serr != nil {
 				e.Log.Error("eliso upsert status", "id", row.ID, "err", serr)
+				if store.Unavailable(serr) {
+					return "eliso", n, serr
+				}
 				continue
 			}
 			if tar != nil {
@@ -107,6 +114,9 @@ func (e *Engine) ingestElisoPush(ctx context.Context, p *elisoPush) (string, int
 				}
 				if _, perr := e.processTariff(ctx, row.ID, conn, map[string]model.Tariff{tar.OCPIID: *tar}); perr != nil {
 					e.Log.Error("eliso process tariff", "id", row.ID, "err", perr)
+					if store.Unavailable(perr) {
+						return "eliso", n, perr
+					}
 				} else if cerr := e.Store.ConfirmTariff(ctx, row.ID); cerr != nil {
 					e.Log.Error("eliso confirm tariff", "id", row.ID, "err", cerr)
 				}
@@ -309,7 +319,10 @@ func (e *Engine) ingestElisoTable(ctx context.Context, stations []elisoStation) 
 		return "eliso-table", 0, nil
 	}
 	e.seedAndHeartbeat(ctx, elisoCPOID, operator, datex.AFIRCreator{Country: country, NationalIdentifier: "DEELI"})
-	changes := e.applyTable(ctx, elisoCPOID, conns, nil)
+	changes, err := e.applyTable(ctx, elisoCPOID, conns, nil)
+	if err != nil {
+		return "eliso", changes, err
+	}
 	e.Log.Info("eliso table ingested", "cpo", elisoCPOID,
 		"stations", len(stations), "connectors", len(conns), "tariff_changes", changes)
 	return "eliso-table", len(conns), nil

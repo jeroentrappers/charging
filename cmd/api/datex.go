@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/appmire/charging/internal/safehttp"
 )
 
 // registerDatex wires the self-service DATEX II push subscription endpoints.
@@ -124,7 +126,9 @@ func (s *server) opDatexUnsubscribe(ctx context.Context, in *datexUnsubscribeIn)
 
 // validateCallbackURL parses and vets a subscriber callback: it must be http(s)
 // with a resolvable host that does not point at a loopback, private, or
-// link-local address (SSRF guard). Returns the normalized URL.
+// link-local address. This gives the caller a clear answer up front; the guard
+// that counts is the safehttp client, which checks every connection it makes.
+// Returns the normalized URL.
 func validateCallbackURL(raw string) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
@@ -142,16 +146,11 @@ func validateCallbackURL(raw string) (string, error) {
 		return "", errors.New("callback_url host does not resolve")
 	}
 	for _, ip := range ips {
-		if isInternalIP(ip) {
+		if safehttp.Internal(ip) {
 			return "", errors.New("callback_url resolves to a disallowed internal address")
 		}
 	}
 	return u.String(), nil
-}
-
-func isInternalIP(ip net.IP) bool {
-	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
-		ip.IsLinkLocalMulticast() || ip.IsUnspecified()
 }
 
 // verifyCallback POSTs a challenge to the callback and requires it back. The

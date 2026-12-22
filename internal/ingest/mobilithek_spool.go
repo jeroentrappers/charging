@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/appmire/charging/internal/datex"
+	"github.com/appmire/charging/internal/store"
 )
 
 // keyedMutex provides per-key mutual exclusion (one lock per CPO id). lock(key)
@@ -107,6 +108,10 @@ func firstNonSpace(b []byte) byte {
 // batch — not once per file, as the old per-worker claimOldest did — keeps drain
 // throughput flat as the backlog grows (previously it collapsed at depth).
 const spoolBatch = 500
+
+// spoolRetryDelay is how long a worker waits after the database was unavailable.
+// Variable so tests can shorten it.
+var spoolRetryDelay = 5 * time.Second
 
 // RunSpoolWorkers starts the drainer: a single scanner batch-claims the oldest
 // incoming files into processing/ whenever one of a fixed pool of maxW workers
@@ -252,15 +257,22 @@ func (e *Engine) spoolWorker(ctx context.Context, dir string, ready chan<- struc
 func (e *Engine) processSpoolBatch(ctx context.Context, proc, failed string, names []string) {
 	docs := make([]*datex.AFIRDoc, 0, len(names))
 	good := make([]string, 0, len(names))
+	var retry []string // pushes the database was unavailable for
+	var dbErr error
 	for _, name := range names {
 		path := filepath.Join(proc, name)
 		body, err := os.ReadFile(path)
 		if err != nil {
-			_ = os.Remove(path)
+			if !errors.Is(err, os.ErrNotExist) {
+				e.toFailed(path, failed, name, "read error: "+err.Error())
+			}
 			continue
 		}
 		if handled, _, _, ierr := e.tryElisoOverlay(ctx, body); handled {
-			if ierr != nil {
+			if store.Unavailable(ierr) {
+				retry = append(retry, name)
+				dbErr = ierr
+			} else if ierr != nil {
 				e.toFailed(path, failed, name, "eliso ingest error: "+ierr.Error())
 			} else {
 				_ = os.Remove(path)
@@ -280,11 +292,31 @@ func (e *Engine) processSpoolBatch(ctx context.Context, proc, failed string, nam
 			e.archiveTable(body)
 		}
 		docs = append(docs, doc)
-		good = append(good, path)
+		good = append(good, name)
 	}
-	e.applyDocsBatch(ctx, docs)
-	for _, p := range good {
-		_ = os.Remove(p)
+	if _, err := e.applyDocsBatch(ctx, docs); err != nil {
+		retry, dbErr = append(retry, good...), err
+	} else {
+		for _, name := range good {
+			_ = os.Remove(filepath.Join(proc, name))
+		}
+	}
+	if len(retry) == 0 {
+		return
+	}
+	// The database was unavailable, so (part of) these pushes were not stored.
+	// Put them back under their own names, which keeps their place in the queue,
+	// and wait a moment before this worker takes work again.
+	inc := filepath.Join(filepath.Dir(proc), "incoming")
+	for _, name := range retry {
+		if err := os.Rename(filepath.Join(proc, name), filepath.Join(inc, name)); err != nil {
+			e.Log.Error("mobilithek spool: requeue", "file", name, "err", err)
+		}
+	}
+	e.Log.Warn("mobilithek spool: database unavailable, requeued", "n", len(retry), "err", dbErr)
+	select {
+	case <-ctx.Done():
+	case <-time.After(spoolRetryDelay):
 	}
 }
 

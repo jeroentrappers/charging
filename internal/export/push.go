@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/appmire/charging/internal/metrics"
+	"github.com/appmire/charging/internal/safehttp"
 	"github.com/appmire/charging/internal/store"
 )
 
@@ -32,6 +33,7 @@ type PushTarget struct {
 	URL      string // POST destination
 	Token    string // optional bearer token
 	Encoding string // "xml" (default) or "json"
+	Public   bool   // self-registered URL: may only reach public addresses
 }
 
 // contentType/ext resolve the encoding to its media type and file suffix.
@@ -55,7 +57,8 @@ func (t PushTarget) ext() string {
 type DatexPusher struct {
 	Targets  []PushTarget
 	Store    *store.Store // optional; source of self-service subscriptions
-	Client   *http.Client
+	Client   *http.Client // for Targets, which the operator configured
+	Safe     *http.Client // for self-service subscriptions
 	Log      *slog.Logger
 	Attempts int              // total attempts per file; <=0 → 3
 	Now      func() time.Time // injectable for tests
@@ -96,6 +99,7 @@ func NewDatexPusher(targets []PushTarget, st *store.Store, log *slog.Logger, tim
 		Targets: targets,
 		Store:   st,
 		Client:  &http.Client{Timeout: timeout, Transport: tr},
+		Safe:    safehttp.Client(timeout),
 		Log:     log,
 	}, nil
 }
@@ -113,7 +117,7 @@ func (p *DatexPusher) resolveTargets(ctx context.Context) []PushTarget {
 		return out
 	}
 	for _, s := range subs {
-		out = append(out, PushTarget{URL: s.URL, Token: s.PushToken, Encoding: s.Encoding})
+		out = append(out, PushTarget{URL: s.URL, Token: s.PushToken, Encoding: s.Encoding, Public: true})
 	}
 	return out
 }
@@ -199,7 +203,11 @@ func (p *DatexPusher) doPost(ctx context.Context, t PushTarget, gzBody []byte) e
 	if t.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+t.Token)
 	}
-	resp, err := p.Client.Do(req)
+	client := p.Client
+	if t.Public {
+		client = p.Safe // no client certificate, no internal addresses, no redirects
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}

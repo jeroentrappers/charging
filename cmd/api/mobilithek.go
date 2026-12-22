@@ -117,8 +117,8 @@ func (s *server) logMobilithekRequest(next http.Handler) http.Handler {
 		start := time.Now()
 		next.ServeHTTP(rec, r)
 
-		ip := r.Header.Get("X-Forwarded-For")
-		if ip == "" {
+		ip := clientIP(r.Header.Get("X-Forwarded-For"), r.Header.Get("X-Real-IP"))
+		if ip == "unknown" {
 			ip = r.RemoteAddr
 		}
 		line, _ := json.Marshal(map[string]any{

@@ -27,6 +27,8 @@ type ocpiSink struct {
 	tars   map[string]map[string]ocpi.Tariff
 }
 
+var _ ocpi.PushedObjects = (*ocpiSink)(nil)
+
 func newOCPISink(engine *ingest.Engine, log *slog.Logger) *ocpiSink {
 	return &ocpiSink{engine: engine, log: log, locs: map[string]map[string]ocpi.Location{}, tars: map[string]map[string]ocpi.Tariff{}}
 }
@@ -66,6 +68,22 @@ func (k *ocpiSink) PutTariff(ctx context.Context, cpoID string, t ocpi.Tariff) e
 	r := normalize.FromOCPI(cpoID, affected, tars)
 	_, err := k.engine.IngestOCPI(ctx, r.Connectors, r.Tariffs)
 	return err
+}
+
+// PushedLocation and PushedTariff return what a CPO pushed before, for updates
+// that carry only a change to it (ocpi.PushedObjects).
+func (k *ocpiSink) PushedLocation(cpoID, id string) (ocpi.Location, bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	l, ok := k.locs[cpoID][id]
+	return l, ok
+}
+
+func (k *ocpiSink) PushedTariff(cpoID, id string) (ocpi.Tariff, bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	t, ok := k.tars[cpoID][id]
+	return t, ok
 }
 
 func (k *ocpiSink) DeleteLocation(_ context.Context, cpoID, id string) error {

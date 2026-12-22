@@ -32,23 +32,45 @@ func newIPLimiter(every time.Duration, burst int) *ipLimiter {
 func (l *ipLimiter) allow(ip string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	return l.get(ip).Allow()
+}
+
+// get returns the client's bucket, creating it if needed. Caller holds mu.
+func (l *ipLimiter) get(ip string) *rate.Limiter {
 	lim := l.m[ip]
 	if lim == nil {
+		if len(l.m) >= maxLimiters {
+			l.pruneLocked()
+		}
 		lim = rate.NewLimiter(rate.Every(l.every), l.burst)
 		l.m[ip] = lim
 	}
-	return lim.Allow()
+	return lim
 }
 
-func clientIP(xff, xreal string) string {
-	if xff != "" {
-		if i := strings.IndexByte(xff, ','); i >= 0 {
-			return strings.TrimSpace(xff[:i])
+// maxLimiters is how many clients are tracked before idle ones are dropped.
+const maxLimiters = 10000
+
+// pruneLocked drops clients whose bucket is full again: forgetting those changes
+// nothing about what they may do next.
+func (l *ipLimiter) pruneLocked() {
+	for ip, lim := range l.m {
+		if lim.Tokens() >= float64(l.burst) {
+			delete(l.m, ip)
 		}
-		return strings.TrimSpace(xff)
 	}
-	if xreal != "" {
-		return strings.TrimSpace(xreal)
+}
+
+// clientIP is the address of the client as our own proxy saw it. nginx sets
+// X-Real-IP to the peer address and appends that address to X-Forwarded-For, so
+// only the last entry there is trustworthy: everything before it was sent by the
+// client, which could pick a new "address" per request to escape rate limits.
+func clientIP(xff, xreal string) string {
+	if ip := strings.TrimSpace(xreal); ip != "" {
+		return ip
+	}
+	if ip := strings.TrimSpace(xff[strings.LastIndexByte(xff, ',')+1:]); ip != "" {
+		return ip
 	}
 	return "unknown"
 }

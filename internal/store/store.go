@@ -807,14 +807,15 @@ const registerTypes = `'bnetza','irve','antwerpen'`
 // and cpo alias `p`) that is TRUE when a row is a redundant cross-source
 // duplicate: it comes from a blanket location-only register (bnetza/irve) AND a
 // richer source — one carrying ad-hoc price + live status — already covers the
-// same physical spot (within 40 m, same normalised plug). We hide the register
+// same physical spot (within 40 m, same normalised plug). A retired or private
+// charger covers nothing: it is not shown itself. We hide the register
 // copy so e.g. a GP JOULE site published via both BNetzA and the Mobilithek
 // AFIR push appears once, as the priced version. Rich sources are never hidden.
 const supersededByRicherSource = `
 	COALESCE(p.source_type,'') IN (` + registerTypes + `) AND EXISTS (
 		SELECT 1 FROM charger dc JOIN cpo dp ON dp.id = dc.cpo_id
 		 WHERE dp.source_type NOT IN (` + registerTypes + `)
-		   AND dc.id <> c.id
+		   AND dc.id <> c.id AND NOT dc.retired AND NOT dc.private
 		   AND ST_DWithin(dc.geom, c.geom, 40)
 		   AND upper(replace(COALESCE(dc.plug_type,''),'_','')) = upper(replace(COALESCE(c.plug_type,''),'_','')))`
 
@@ -1097,14 +1098,13 @@ type ChargerListQuery struct {
 	HasPrice       bool              // only chargers with an open tariff_version
 	IncludePrivate bool              // include private (home/p2p) chargers
 	Sort           ChargerListColumn // column to sort by ("" = id)
-	Desc           bool              // sort descending
+	Desc           bool              // sort descending (chargers without a value always sort last)
 	Limit          int               // page size; 0 -> 50
 	Offset         int               // rows to skip; for page N, Offset = (N-1)*Limit
 }
 
 // ChargerListResult is one page plus the unpaginated total under the same filter
-// (for "Page X of Y" + a "loaded N of M" footer). The total is a single COUNT
-// over the same WHERE clause, so the explorer never paginates into emptiness.
+// (for "Page X of Y" + a "loaded N of M" footer).
 type ChargerListResult struct {
 	Total   int              `json:"total"`
 	Limit   int              `json:"limit"`
@@ -1168,10 +1168,89 @@ func chargerListSortExpr(col ChargerListColumn) string {
 	return "c.id"
 }
 
-// ChargerList runs a single page of the explorer query plus the unpaginated
-// total. The total is a second query (no LIMIT/OFFSET/ORDER) so the footer can
-// say "Page 3 of 47" without a separate count endpoint.
-func (s *Store) ChargerList(ctx context.Context, q ChargerListQuery) (ChargerListResult, error) {
+// chargerSearchExpr is the text the explorer's free-text search looks in, one
+// field per line so a match never spans two fields. It must stay identical to
+// the expression of charger_search_trgm_ix (migration 00039) for that index to
+// be used.
+const chargerSearchExpr = `lower(COALESCE(c.name,'') || E'\n' || COALESCE(c.address,'') || E'\n' || COALESCE(c.city,'') || E'\n' || COALESCE(c.postal_code,'') || E'\n' || COALESCE(c.evse_uid,''))`
+
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+// chargerListFilter builds the explorer's joins + WHERE clause and its arguments,
+// shared by the page and the total so the two can't drift apart.
+func chargerListFilter(q ChargerListQuery) (string, []any) {
+	var args []any
+	add := func(v any) string {
+		args = append(args, v)
+		return fmt.Sprintf("$%d", len(args))
+	}
+	where := "WHERE NOT c.retired"
+	if !q.IncludePrivate {
+		where += " AND NOT c.private"
+	}
+	if n := strings.ToLower(strings.TrimSpace(q.Q)); n != "" {
+		p := add("%" + likeEscaper.Replace(n) + "%")
+		// The source is matched on its own, as a set of ids: an OR over two
+		// tables would leave no index usable.
+		where += ` AND (` + chargerSearchExpr + ` LIKE ` + p + `
+			OR c.cpo_id = ANY(ARRAY(SELECT id FROM cpo WHERE lower(id) LIKE ` + p + ` OR lower(COALESCE(name,'')) LIKE ` + p + `)))`
+	}
+	if q.Source != "" {
+		where += " AND c.cpo_id = " + add(q.Source)
+	}
+	if q.Country != "" {
+		where += " AND c.cpo_id = ANY(ARRAY(SELECT id FROM cpo WHERE country = " + add(strings.ToUpper(q.Country)) + "))"
+	}
+	if q.PlugType != "" {
+		where += " AND upper(replace(COALESCE(c.plug_type,''),'_','')) = upper(replace(" + add(q.PlugType) + ",'_',''))"
+	}
+	if q.CurrentType != "" {
+		where += " AND COALESCE(c.current_type,'') = " + add(strings.ToUpper(q.CurrentType))
+	}
+	if q.MinPowerKW > 0 {
+		where += " AND COALESCE(c.power_kw,0)::float8 >= " + add(q.MinPowerKW)
+	}
+	if q.MaxPowerKW > 0 {
+		where += " AND COALESCE(c.power_kw,0)::float8 <= " + add(q.MaxPowerKW)
+	}
+	if q.OnlyAvail {
+		where += " AND st.available_count > 0"
+	}
+	if q.HasPrice {
+		where += " AND tv.comparable_price_eur IS NOT NULL"
+	}
+	return where, args
+}
+
+// chargerListFrom joins only the tables the filter or the sort needs: over a
+// million rows, a join that decides nothing is most of the cost.
+func chargerListFrom(q ChargerListQuery, sort ChargerListColumn) string {
+	from := "FROM charger c"
+	if q.OnlyAvail || sort == ChargerListColAvailable {
+		from += " LEFT JOIN charger_status st ON st.charger_id = c.id"
+	}
+	if q.HasPrice || sort == ChargerListColPrice || sort == ChargerListColUpdated {
+		from += " LEFT JOIN tariff_version tv ON tv.charger_id = c.id AND tv.observed_to IS NULL"
+	}
+	if sort == ChargerListColSource {
+		from += " LEFT JOIN cpo p ON p.id = c.cpo_id"
+	}
+	return from
+}
+
+// ChargerListTotal counts the chargers matching the filter (paging and sort are
+// ignored), for the "Page 3 of 47" footer.
+func (s *Store) ChargerListTotal(ctx context.Context, q ChargerListQuery) (int, error) {
+	where, args := chargerListFilter(q)
+	var total int
+	err := s.Pool.QueryRow(ctx, "SELECT count(*) "+chargerListFrom(q, "")+" "+where, args...).Scan(&total)
+	return total, err
+}
+
+// ChargerListPage returns one page of the explorer. It first finds the page's
+// charger ids, sorting nothing wider than the sort key, and only then reads the
+// columns the table shows, for those rows alone.
+func (s *Store) ChargerListPage(ctx context.Context, q ChargerListQuery) ([]ChargerListRow, error) {
 	if q.Limit <= 0 {
 		q.Limit = 50
 	}
@@ -1182,102 +1261,74 @@ func (s *Store) ChargerList(ctx context.Context, q ChargerListQuery) (ChargerLis
 		q.Offset = 0
 	}
 
-	// Search: a normalised (lower-cased) substring match across the textual
-	// fields users actually look at. With ~30k rows this is fast enough; the
-	// OR over unindexed text columns would need a trigram index at scale, but
-	// the per-source status page uses the same approach and works fine.
-	var searchClause string
-	searchArgs := []any{}
-	if n := strings.TrimSpace(q.Q); n != "" {
-		pat := "%" + strings.ToLower(n) + "%"
-		searchClause = ` AND (
-			lower(COALESCE(c.name,''))    LIKE $1 OR
-			lower(COALESCE(c.address,'')) LIKE $1 OR
-			lower(COALESCE(c.city,''))    LIKE $1 OR
-			lower(COALESCE(c.postal_code,'')) LIKE $1 OR
-			lower(COALESCE(c.evse_uid,'')) LIKE $1 OR
-			lower(COALESCE(p.id,''))      LIKE $1 OR
-			lower(COALESCE(p.name,''))    LIKE $1
-		)`
-		searchArgs = append(searchArgs, pat)
+	// Sorted by price, the priced chargers come first in either direction, and
+	// those can be read in order from tariff_price_ix. Only a page that reaches
+	// past them needs the full sort.
+	if q.Sort == ChargerListColPrice && !q.HasPrice {
+		priced := q
+		priced.HasPrice = true
+		ids, err := s.chargerListIDs(ctx, priced)
+		if err != nil {
+			return nil, err
+		}
+		if len(ids) == q.Limit {
+			return s.chargerListRows(ctx, ids)
+		}
 	}
+	ids, err := s.chargerListIDs(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	return s.chargerListRows(ctx, ids)
+}
 
-	// Field filters: positional placeholders continue from where search left
-	// off, so the same args slice is reused for both the count and the page
-	// query — no chance of a count/page WHERE drift.
-	args := append([]any{}, searchArgs...)
-	idx := len(args) + 1
-	add := func(v any) string {
-		args = append(args, v)
-		p := fmt.Sprintf("$%d", idx)
-		idx++
-		return p
+func (s *Store) chargerListIDs(ctx context.Context, q ChargerListQuery) ([]int64, error) {
+	where, args := chargerListFilter(q)
+	from := chargerListFrom(q, q.Sort)
+	dir := orderDir(q.Desc)
+	order := chargerListSortExpr(q.Sort) + " " + dir + " NULLS LAST, c.id " + dir
+	switch {
+	case q.Sort == "" || q.Sort == ChargerListColID:
+		order = "c.id " + dir
+	case q.Sort == ChargerListColPrice && q.HasPrice:
+		// No NULLs here: an inner join and a plain order match the index.
+		from = strings.Replace(from, "LEFT JOIN tariff_version", "JOIN tariff_version", 1)
+		order = "tv.comparable_price_eur " + dir + ", tv.charger_id " + dir
 	}
+	args = append(args, q.Limit, q.Offset)
+	rows, err := s.Pool.Query(ctx, fmt.Sprintf("SELECT c.id %s %s ORDER BY %s LIMIT $%d OFFSET $%d",
+		from, where, order, len(args)-1, len(args)), args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int64])
+}
 
-	var clauses string
-	if q.Source != "" {
-		clauses += " AND c.cpo_id = " + add(q.Source)
+func (s *Store) chargerListRows(ctx context.Context, ids []int64) ([]ChargerListRow, error) {
+	out := make([]ChargerListRow, 0, len(ids))
+	if len(ids) == 0 {
+		return out, nil
 	}
-	if q.Country != "" {
-		clauses += " AND COALESCE(p.country,'') = " + add(strings.ToUpper(q.Country))
-	}
-	if q.PlugType != "" {
-		clauses += " AND upper(replace(COALESCE(c.plug_type,''),'_','')) = upper(replace(" + add(q.PlugType) + ",'_',''))"
-	}
-	if q.CurrentType != "" {
-		clauses += " AND COALESCE(c.current_type,'') = " + add(strings.ToUpper(q.CurrentType))
-	}
-	if q.MinPowerKW > 0 {
-		clauses += " AND COALESCE(c.power_kw,0)::float8 >= " + add(q.MinPowerKW)
-	}
-	if q.MaxPowerKW > 0 {
-		clauses += " AND COALESCE(c.power_kw,0)::float8 <= " + add(q.MaxPowerKW)
-	}
-	if q.OnlyAvail {
-		clauses += " AND COALESCE(st.available_count,0) > 0"
-	}
-	if q.HasPrice {
-		clauses += " AND tv.comparable_price_eur IS NOT NULL"
-	}
-	if !q.IncludePrivate {
-		clauses += " AND NOT c.private"
-	}
-
-	where := "WHERE NOT c.retired" + searchClause + clauses
-	filterArgCount := len(args) // freeze the args needed by the filter (page adds limit/offset on top)
-
-	// Same shape for the page + the total; only the trailing tail differs.
-	const selectCols = `
-		c.id, c.cpo_id, COALESCE(p.name,''), COALESCE(p.source_type,''), COALESCE(p.country,''),
-		COALESCE(c.evse_uid,''), COALESCE(c.connector_id,''),
-		COALESCE(c.name,''), COALESCE(c.address,''), COALESCE(c.postal_code,''), COALESCE(c.city,''),
-		ST_Y(c.geom::geometry), ST_X(c.geom::geometry),
-		COALESCE(c.power_kw,0)::float8, COALESCE(c.plug_type,''), COALESCE(c.current_type,''),
-		c.private,
-		st.available_count, st.updated_at,
-		tv.comparable_price_eur::float8,
-		COALESCE(tv.last_confirmed_at, tv.observed_from)`
-
-	pageQ := fmt.Sprintf(`
-		SELECT %s
-		FROM charger c
+	rows, err := s.Pool.Query(ctx, `
+		SELECT c.id, c.cpo_id, COALESCE(p.name,''), COALESCE(p.source_type,''), COALESCE(p.country,''),
+		       COALESCE(c.evse_uid,''), COALESCE(c.connector_id,''),
+		       COALESCE(c.name,''), COALESCE(c.address,''), COALESCE(c.postal_code,''), COALESCE(c.city,''),
+		       ST_Y(c.geom::geometry), ST_X(c.geom::geometry),
+		       COALESCE(c.power_kw,0)::float8, COALESCE(c.plug_type,''), COALESCE(c.current_type,''),
+		       c.private,
+		       st.available_count, st.updated_at,
+		       tv.comparable_price_eur::float8,
+		       COALESCE(tv.last_confirmed_at, tv.observed_from)
+		FROM unnest($1::bigint[]) WITH ORDINALITY AS want(id, pos)
+		JOIN charger c ON c.id = want.id
 		LEFT JOIN charger_status st ON st.charger_id = c.id
 		LEFT JOIN tariff_version tv ON tv.charger_id = c.id AND tv.observed_to IS NULL
-		LEFT JOIN cpo p           ON p.id = c.cpo_id
-		%s
-		ORDER BY %s %s, c.id %s
-		LIMIT %s OFFSET %s`,
-		selectCols, where,
-		chargerListSortExpr(q.Sort), orderDir(q.Desc), orderDir(q.Desc),
-		add(q.Limit), add(q.Offset),
-	)
-
-	rows, err := s.Pool.Query(ctx, pageQ, args...)
+		LEFT JOIN cpo p ON p.id = c.cpo_id
+		ORDER BY want.pos`, ids)
 	if err != nil {
-		return ChargerListResult{}, err
+		return nil, err
 	}
 	defer rows.Close()
-	out := make([]ChargerListRow, 0, q.Limit)
 	for rows.Next() {
 		var r ChargerListRow
 		if err := rows.Scan(
@@ -1291,30 +1342,11 @@ func (s *Store) ChargerList(ctx context.Context, q ChargerListQuery) (ChargerLis
 			&r.PriceEUR,
 			&r.PriceAt,
 		); err != nil {
-			return ChargerListResult{}, err
+			return nil, err
 		}
 		out = append(out, r)
 	}
-	if err := rows.Err(); err != nil {
-		return ChargerListResult{}, err
-	}
-
-	// Total under the same filter (no LIMIT/OFFSET/ORDER). The WHERE clause
-	// can reference st (charger_status) and tv (tariff_version) when the
-	// caller filters by available/has_price, so the count joins the same
-	// tables to keep its scope identical. Otherwise a count/page drift would
-	// give "Page 3 of 47" footer while the last page is empty.
-	totalQ := `SELECT count(*) FROM charger c
-		LEFT JOIN cpo p ON p.id = c.cpo_id
-		LEFT JOIN charger_status st ON st.charger_id = c.id
-		LEFT JOIN tariff_version tv ON tv.charger_id = c.id AND tv.observed_to IS NULL
-		` + where
-	var total int
-	if err := s.Pool.QueryRow(ctx, totalQ, args[:filterArgCount]...).Scan(&total); err != nil {
-		return ChargerListResult{}, err
-	}
-
-	return ChargerListResult{Total: total, Limit: q.Limit, Offset: q.Offset, Results: out}, nil
+	return out, rows.Err()
 }
 
 func orderDir(desc bool) string {

@@ -23,9 +23,10 @@ import (
 type Source func(ctx context.Context, ids []int64) ([]store.LiveState, error)
 
 const (
-	// MaxWatch caps the chargers one client may watch (the Find page shows a
-	// pool of 200 candidates; along-route asks for 80).
-	MaxWatch = 500
+	// MaxWatch caps the chargers one client may watch. The Find page watches
+	// every member of the grouped results it shows: 50 rows, several hundred
+	// chargers in a dense city.
+	MaxWatch = 1000
 	// maxTotalWatch caps the distinct chargers polled per tick.
 	maxTotalWatch = 50000
 	// queryChunk bounds the ids per query.

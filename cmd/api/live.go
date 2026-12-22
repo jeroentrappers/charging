@@ -127,7 +127,9 @@ func (s *liveService) fetch(ctx context.Context, ref store.LiveRef) (liveEntry, 
 	if tariff != nil {
 		e.currency = tariff.Currency
 		if p, ok := pricing.HeadlineAt(*tariff, ref.PowerKW, ref.CurrentType, s.vehicle, now); ok {
-			e.priceEUR = &p
+			if eur, ok := s.engine.FX.ToEUR(ctx, p, tariff.Currency); ok {
+				e.priceEUR = &eur
+			}
 		}
 	}
 	s.mu.Lock()

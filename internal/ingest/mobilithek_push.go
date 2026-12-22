@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/appmire/charging/internal/datex"
@@ -42,13 +43,13 @@ func (e *Engine) IngestMobilithekPush(ctx context.Context, data []byte) (kind st
 
 	switch doc.Kind {
 	case "table":
-		n = e.applyTable(ctx, cpoID, doc.Connectors, doc.Tariffs)
-		e.Log.Info("mobilithek push ingested", "cpo", cpoID, "kind", "table", "connectors", len(doc.Connectors), "tariff_changes", n)
-		return "table", n, nil
+		n, err = e.applyTable(ctx, cpoID, doc.Connectors, doc.Tariffs)
+		e.Log.Info("mobilithek push ingested", "cpo", cpoID, "kind", "table", "connectors", len(doc.Connectors), "tariff_changes", n, "err", err)
+		return "table", n, err
 	case "status":
-		n = e.applyStatuses(ctx, cpoID, doc.Statuses)
-		e.Log.Info("mobilithek push ingested", "cpo", cpoID, "kind", "status", "updates", len(doc.Statuses), "rows", n)
-		return "status", n, nil
+		n, err = e.applyStatuses(ctx, cpoID, doc.Statuses)
+		e.Log.Info("mobilithek push ingested", "cpo", cpoID, "kind", "status", "updates", len(doc.Statuses), "rows", n, "err", err)
+		return "status", n, err
 	}
 	return doc.Kind, 0, nil
 }
@@ -73,7 +74,8 @@ func (e *Engine) IngestMobilithekBatch(ctx context.Context, bodies [][]byte) (n 
 		}
 		docs = append(docs, doc)
 	}
-	return n + e.applyDocsBatch(ctx, docs), nil
+	rows, err := e.applyDocsBatch(ctx, docs)
+	return n + rows, err
 }
 
 // applyDocsBatch coalesces already-parsed DATEX docs per CPO — the heart of the
@@ -82,7 +84,10 @@ func (e *Engine) IngestMobilithekBatch(ctx context.Context, bodies [][]byte) (n 
 // status pushes collapses into ONE ingest under ONE lock with a single CPO seed
 // + heartbeat, instead of N serialized round-trip-heavy ingests. Bucketing is by
 // each doc's own creator, so it's correct no matter how the caller grouped them.
-func (e *Engine) applyDocsBatch(ctx context.Context, docs []*datex.AFIRDoc) (n int) {
+//
+// A non-nil error means the database was unavailable for part of the batch: the
+// caller should apply the whole batch again later (applying twice is harmless).
+func (e *Engine) applyDocsBatch(ctx context.Context, docs []*datex.AFIRDoc) (n int, err error) {
 	type merged struct {
 		operator string
 		creator  datex.AFIRCreator
@@ -137,18 +142,25 @@ func (e *Engine) applyDocsBatch(ctx context.Context, docs []*datex.AFIRDoc) (n i
 				for _, c := range m.conns {
 					conns = append(conns, c)
 				}
-				n += e.applyTable(ctx, cpoID, conns, m.tariffs)
+				rows, aerr := e.applyTable(ctx, cpoID, conns, m.tariffs)
+				n += rows
+				if aerr != nil {
+					err = errors.Join(err, aerr)
+					return
+				}
 			}
 			if len(m.statuses) > 0 {
 				updates := make([]datex.AFIRStatusUpdate, 0, len(m.statuses))
 				for _, u := range m.statuses {
 					updates = append(updates, u)
 				}
-				n += e.applyStatuses(ctx, cpoID, updates)
+				rows, aerr := e.applyStatuses(ctx, cpoID, updates)
+				n += rows
+				err = errors.Join(err, aerr)
 			}
 		}()
 	}
-	return n
+	return n, err
 }
 
 // seedAndHeartbeat ensures the (push-only, disabled) cpo row exists with a
@@ -179,8 +191,9 @@ func (e *Engine) seedAndHeartbeat(ctx context.Context, cpoID, operator string, c
 }
 
 // applyTable upserts a table snapshot's connectors + ad-hoc tariffs. Resilient:
-// a bad row is logged and skipped. Caller holds the per-CPO lock.
-func (e *Engine) applyTable(ctx context.Context, cpoID string, conns []model.Connector, tariffs map[string]model.Tariff) (n int) {
+// a bad row is logged and skipped. Caller holds the per-CPO lock. It stops and
+// returns an error only when the database is unavailable (see store.Unavailable).
+func (e *Engine) applyTable(ctx context.Context, cpoID string, conns []model.Connector, tariffs map[string]model.Tariff) (n int, err error) {
 	var pricedSeen []string
 	conns = e.dropImplausible(cpoID, "", conns)
 	// A table names chargers its publisher still has, so a charger retired by
@@ -192,6 +205,9 @@ func (e *Engine) applyTable(ctx context.Context, cpoID string, conns []model.Con
 	}
 	if revived, rerr := e.Store.ReviveChargers(ctx, cpoID, seenE, seenC); rerr != nil {
 		e.Log.Error("mobilithek revive", "cpo", cpoID, "err", rerr)
+		if store.Unavailable(rerr) {
+			return n, rerr
+		}
 	} else if revived > 0 {
 		e.Log.Info("mobilithek revived", "cpo", cpoID, "chargers", revived)
 	}
@@ -200,6 +216,9 @@ func (e *Engine) applyTable(ctx context.Context, cpoID string, conns []model.Con
 		id, uerr := e.upsertConnector(ctx, conn)
 		if uerr != nil {
 			e.Log.Error("mobilithek upsert connector", "cpo", cpoID, "evse", conn.EVSEUID, "err", uerr)
+			if store.Unavailable(uerr) {
+				return n, uerr
+			}
 			continue
 		}
 		if conn.TariffID != "" {
@@ -209,14 +228,20 @@ func (e *Engine) applyTable(ctx context.Context, cpoID string, conns []model.Con
 		}
 		if ch, perr := e.processTariff(ctx, id, conn, tariffs); perr != nil {
 			e.Log.Error("mobilithek process tariff", "cpo", cpoID, "evse", conn.EVSEUID, "err", perr)
+			if store.Unavailable(perr) {
+				return n, perr
+			}
 		} else if ch {
 			n++
 		}
 	}
 	if cerr := e.Store.ConfirmTariffsSeen(ctx, cpoID, pricedSeen); cerr != nil {
 		e.Log.Error("mobilithek confirm tariffs", "cpo", cpoID, "err", cerr)
+		if store.Unavailable(cerr) {
+			return n, cerr
+		}
 	}
-	return n
+	return n, nil
 }
 
 // applyStatuses applies live availability (+ optional price) updates by refill-
@@ -228,9 +253,9 @@ func (e *Engine) applyTable(ctx context.Context, cpoID string, conns []model.Con
 // price that actually changed (or was withdrawn) takes the per-charger path.
 // Per-charger statements made a status push cost several round trips and
 // commits per charge point, which is what bounded the spool drain.
-func (e *Engine) applyStatuses(ctx context.Context, cpoID string, updates []datex.AFIRStatusUpdate) (n int) {
+func (e *Engine) applyStatuses(ctx context.Context, cpoID string, updates []datex.AFIRStatusUpdate) (n int, err error) {
 	if len(updates) == 0 {
-		return 0
+		return 0, nil
 	}
 	uids := make([]string, 0, len(updates))
 	for _, u := range updates {
@@ -239,7 +264,7 @@ func (e *Engine) applyStatuses(ctx context.Context, cpoID string, updates []date
 	byEVSE, err := e.Store.ChargersForEVSEs(ctx, cpoID, uids)
 	if err != nil {
 		e.Log.Error("mobilithek chargers-for-evses", "cpo", cpoID, "evses", len(uids), "err", err)
-		return 0
+		return 0, unavailableOnly(err)
 	}
 
 	type priced struct {
@@ -265,6 +290,9 @@ func (e *Engine) applyStatuses(ctx context.Context, cpoID string, updates []date
 				// otherwise the charger keeps ranking on a €0 session forever.
 				if closed, cerr := e.Store.CloseCurrentTariff(ctx, row.ID); cerr != nil {
 					e.Log.Error("mobilithek close withdrawn price", "id", row.ID, "err", cerr)
+					if store.Unavailable(cerr) {
+						return n, cerr
+					}
 				} else if closed {
 					e.Log.Info("mobilithek price withdrawn", "cpo", cpoID, "evse", u.EVSEUID)
 				}
@@ -277,17 +305,17 @@ func (e *Engine) applyStatuses(ctx context.Context, cpoID string, updates []date
 	}
 	if err := e.Store.UpsertStatuses(ctx, writes); err != nil {
 		e.Log.Error("mobilithek upsert statuses", "cpo", cpoID, "n", len(writes), "err", err)
-		return 0
+		return 0, unavailableOnly(err)
 	}
 	n = len(writes)
 
 	if len(withPrice) == 0 {
-		return n
+		return n, nil
 	}
 	current, err := e.Store.CurrentTariffRates(ctx, priceIDs)
 	if err != nil {
 		e.Log.Error("mobilithek current tariff rates", "cpo", cpoID, "err", err)
-		return n
+		return n, unavailableOnly(err)
 	}
 	confirm := make([]int64, 0, len(withPrice))
 	for _, p := range withPrice {
@@ -298,14 +326,27 @@ func (e *Engine) applyStatuses(ctx context.Context, cpoID string, updates []date
 		cur, found := current[p.ch.ID]
 		if _, perr := e.processStatusTariffFrom(ctx, p.ch.ID, conn, *p.row.Tariff, cur, found); perr != nil {
 			e.Log.Error("mobilithek status tariff", "id", p.ch.ID, "err", perr)
+			if store.Unavailable(perr) {
+				return n, perr
+			}
 			continue
 		}
 		confirm = append(confirm, p.ch.ID)
 	}
 	if cerr := e.Store.ConfirmTariffs(ctx, confirm); cerr != nil {
 		e.Log.Error("mobilithek confirm tariffs", "cpo", cpoID, "n", len(confirm), "err", cerr)
+		return n, unavailableOnly(cerr)
 	}
-	return n
+	return n, nil
+}
+
+// unavailableOnly keeps err only when it says the database was unavailable; any
+// other error concerns the data itself, and applying it again would not help.
+func unavailableOnly(err error) error {
+	if store.Unavailable(err) {
+		return err
+	}
+	return nil
 }
 
 // mobilithekCPOID derives a stable cpo id from the NAP creator id, e.g.

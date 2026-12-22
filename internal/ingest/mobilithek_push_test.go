@@ -308,7 +308,7 @@ func TestApplyStatuses_Bulk(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, _ := versionCounts(t, ctx, e, id)
-	n := e.applyStatuses(ctx, cpo, []datex.AFIRStatusUpdate{
+	n, _ := e.applyStatuses(ctx, cpo, []datex.AFIRStatusUpdate{
 		{EVSEUID: "cp-1", Status: "CHARGING", Tariff: &same},
 		{EVSEUID: "no-such-point", Status: "AVAILABLE"},
 	})

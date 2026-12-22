@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/appmire/charging/internal/model"
 	"github.com/appmire/charging/internal/pricing"
@@ -160,7 +162,7 @@ func (s *server) opCheapest(ctx context.Context, in *cheapestIn) (*cheapestOut, 
 		now = now.In(brussels)
 	}
 	for i := range res {
-		s.repriceNow(&res[i], spec, vehicle, now)
+		s.repriceNow(ctx, &res[i], spec, vehicle, now)
 	}
 
 	s.attachReports(ctx, res)
@@ -265,20 +267,20 @@ func (s *server) opNearby(ctx context.Context, in *nearbyIn) (*nearbyOut, error)
 // chargerListIn is the explorer's input: free-text search, faceted filters,
 // sort, paging. Mirrors the SQL query in store.ChargerList one-to-one.
 type chargerListIn struct {
-	Q              string `query:"q" doc:"Free-text needle: matches name, address, city, postal code, EVSE id and source name/id"`
-	Source         string `query:"source" doc:"Restrict to one source (CPO id)"`
-	Country        string `query:"country" doc:"Restrict to a 2-letter country code (matches the source's country)"`
-	Plug           string `query:"plug" doc:"OCPI connector standard, e.g. IEC_62196_T2_COMBO"`
-	Current        string `query:"current" enum:"AC,DC" doc:"AC or DC"`
+	Q              string  `query:"q" doc:"Free-text needle: matches name, address, city, postal code, EVSE id and source name/id"`
+	Source         string  `query:"source" doc:"Restrict to one source (CPO id)"`
+	Country        string  `query:"country" doc:"Restrict to a 2-letter country code (matches the source's country)"`
+	Plug           string  `query:"plug" doc:"OCPI connector standard, e.g. IEC_62196_T2_COMBO"`
+	Current        string  `query:"current" enum:"AC,DC" doc:"AC or DC"`
 	MinPower       float64 `query:"min_power" doc:"Lower bound on rated power (kW)"`
 	MaxPower       float64 `query:"max_power" doc:"Upper bound on rated power (kW)"`
-	Available      bool   `query:"available" doc:"Only chargers reporting >0 free connectors"`
-	HasPrice       bool   `query:"has_price" doc:"Only chargers with a current tariff"`
-	IncludePrivate bool   `query:"include_private" doc:"Include home / peer-to-peer chargers"`
-	Sort           string `query:"sort" default:"" enum:"id,name,city,power,plug,current,price,available,source,updated" doc:"Column to sort by (default: id, insertion order)"`
-	Desc           bool   `query:"desc" doc:"Sort descending (default: ascending)"`
-	Limit          int    `query:"limit" default:"50" minimum:"1" maximum:"500" doc:"Page size"`
-	Offset         int    `query:"offset" default:"0" minimum:"0" doc:"Rows to skip (Offset = (page-1)*Limit)"`
+	Available      bool    `query:"available" doc:"Only chargers reporting >0 free connectors"`
+	HasPrice       bool    `query:"has_price" doc:"Only chargers with a current tariff"`
+	IncludePrivate bool    `query:"include_private" doc:"Include home / peer-to-peer chargers"`
+	Sort           string  `query:"sort" default:"" enum:"id,name,city,power,plug,current,price,available,source,updated" doc:"Column to sort by (default: id, insertion order)"`
+	Desc           bool    `query:"desc" doc:"Sort descending (default: ascending)"`
+	Limit          int     `query:"limit" default:"50" minimum:"1" maximum:"500" doc:"Page size"`
+	Offset         int     `query:"offset" default:"0" minimum:"0" doc:"Rows to skip (Offset = (page-1)*Limit)"`
 }
 
 type chargerListOut struct {
@@ -286,7 +288,7 @@ type chargerListOut struct {
 }
 
 func (s *server) opChargerList(ctx context.Context, in *chargerListIn) (*chargerListOut, error) {
-	res, err := s.st.ChargerList(ctx, store.ChargerListQuery{
+	q := store.ChargerListQuery{
 		Q:              in.Q,
 		Source:         in.Source,
 		Country:        in.Country,
@@ -301,12 +303,32 @@ func (s *server) opChargerList(ctx context.Context, in *chargerListIn) (*charger
 		Desc:           in.Desc,
 		Limit:          in.Limit,
 		Offset:         in.Offset,
+	}
+	// The total takes as long as the page and is the same for every page and
+	// sort order of a filter, so it is cached; the two run side by side.
+	filter := q
+	filter.Sort, filter.Desc, filter.Limit, filter.Offset = "", false, 0, 0
+	var total int
+	var rows []store.ChargerListRow
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		v, err := s.totals.get(gctx, fmt.Sprintf("%+v", filter), time.Minute, func(ctx context.Context) (any, error) {
+			return s.st.ChargerListTotal(ctx, filter)
+		})
+		if err == nil {
+			total = v.(int)
+		}
+		return err
 	})
-	if err != nil {
+	g.Go(func() (err error) {
+		rows, err = s.st.ChargerListPage(gctx, q)
+		return err
+	})
+	if err := g.Wait(); err != nil {
 		s.log.Error("charger list query", "err", err)
 		return nil, huma.Error500InternalServerError("query failed")
 	}
-	return &chargerListOut{Body: res}, nil
+	return &chargerListOut{Body: store.ChargerListResult{Total: total, Limit: q.Limit, Offset: q.Offset, Results: rows}}, nil
 }
 
 // attachReports fills each candidate's active community reports + avoid flag.
@@ -365,8 +387,9 @@ var brussels, _ = time.LoadLocation("Europe/Brussels")
 
 // repriceNow overrides a candidate's headline (and selected-session) price with
 // the value evaluated at `now` for the given vehicle, when the structured tariff
-// is available.
-func (s *server) repriceNow(c *store.NearbyCharger, spec priceSpec, v pricing.Vehicle, now time.Time) {
+// is available. Like the stored prices the results are euros: a tariff in another
+// currency is converted, and one that can't be keeps its stored headline.
+func (s *server) repriceNow(ctx context.Context, c *store.NearbyCharger, spec priceSpec, v pricing.Vehicle, now time.Time) {
 	if len(c.Components) == 0 {
 		return // no structured tariff (e.g. Monta snapshot) — keep stored value
 	}
@@ -374,18 +397,29 @@ func (s *server) repriceNow(c *store.NearbyCharger, spec priceSpec, v pricing.Ve
 	if err := json.Unmarshal(c.Components, &tar); err != nil {
 		return
 	}
+	rate, ok := 1.0, true
+	if cur := strings.ToUpper(strings.TrimSpace(tar.Currency)); cur != "" && cur != "EUR" {
+		rate, ok = s.fx.ToEUR(ctx, 1, cur)
+	}
+	if !ok {
+		c.SessionPrice = nil
+		return
+	}
 	if p, ok := pricing.HeadlineAt(tar, c.PowerKW, c.CurrentType, v, now); ok {
+		p *= rate
 		c.PriceEUR = &p
 	}
 	switch {
 	case spec.custom != nil:
 		if p, ok := pricing.CustomPriceAt(tar, c.PowerKW, c.CurrentType, *spec.custom, v, now); ok {
+			p *= rate
 			c.SessionPrice = &p
 		} else {
 			c.SessionPrice = nil
 		}
 	case spec.session != "":
 		if p, ok := pricing.SessionPriceAt(tar, c.PowerKW, c.CurrentType, spec.session, v, now); ok {
+			p *= rate
 			c.SessionPrice = &p
 		} else {
 			c.SessionPrice = nil
@@ -463,7 +497,7 @@ func (s *server) opGetCharger(ctx context.Context, in *chargerIn) (*chargerOut, 
 	if in.Consumption > 0 {
 		vehicle.ConsumptionKWh100 = in.Consumption
 	}
-	s.repriceNow(&c, priceSpec{}, vehicle, now) // headline price at the current time
+	s.repriceNow(ctx, &c, priceSpec{}, vehicle, now) // headline price at the current time
 	if raws, rerr := s.st.ReportsRaw(ctx, c.ID); rerr == nil {
 		aggs := report.Aggregate(time.Now().UTC(), raws)
 		c.Reports = aggs
