@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -168,5 +169,36 @@ func TestClient_V211_RawTokenAndFallback(t *testing.T) {
 	}
 	if hitBase {
 		t.Fatal("2.1.1 client should not attempt version discovery")
+	}
+}
+
+// Servers may cap the page size below the requested limit (Tesla returns at
+// most 50 per page for limit=100). With X-Total-Count present, a short page is
+// not the end: keep paging until the advertised total is reached.
+func TestClient_FollowsTotalWhenServerCapsPageSize(t *testing.T) {
+	const total, maxPage = 120, 50
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var offset int
+		_, _ = fmt.Sscan(r.URL.Query().Get("offset"), &offset)
+		var page []Tariff
+		for i := offset; i < total && len(page) < maxPage; i++ {
+			page = append(page, Tariff{ID: fmt.Sprint("T", i)})
+		}
+		w.Header().Set("X-Total-Count", fmt.Sprint(total))
+		w.Header().Set("X-Limit", fmt.Sprint(maxPage))
+		_ = json.NewEncoder(w).Encode(Envelope[Tariff]{StatusCode: StatusSuccess, Data: page})
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL+"/", "tok")
+	got, err := c.Tariffs(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != total {
+		t.Fatalf("got %d tariffs, want %d", len(got), total)
+	}
+	if got[total-1].ID != fmt.Sprint("T", total-1) {
+		t.Fatalf("last tariff %q", got[total-1].ID)
 	}
 }

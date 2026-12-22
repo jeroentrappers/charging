@@ -150,9 +150,18 @@ func fetchAll[T any](ctx context.Context, c *Client, module string) ([]T, error)
 		}
 		out = append(out, page...)
 		offset += len(page)
-		// Stop when we've collected everything the server advertised, or the
-		// server returned a short/empty page (no more data).
-		if len(page) == 0 || len(page) < limit || (total >= 0 && offset >= total) {
+		// Stop on an empty page, or once we've collected everything the server
+		// advertised in X-Total-Count. Servers may cap the page size below our
+		// limit (Tesla serves 50 for limit=100), so a short page only means
+		// "done" when no total is advertised.
+		if len(page) == 0 {
+			break
+		}
+		if total >= 0 {
+			if offset >= total {
+				break
+			}
+		} else if len(page) < limit {
 			break
 		}
 	}
