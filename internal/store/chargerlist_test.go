@@ -121,6 +121,9 @@ func TestRetiredChargerSupersedesNothing(t *testing.T) {
 	}
 	check := func(want bool) {
 		t.Helper()
+		if _, err := s.RecomputeSuperseded(ctx); err != nil {
+			t.Fatal(err)
+		}
 		rows, err := s.CheapestNearby(ctx, NearbyQuery{Lat: 48.5, Lon: 9.5, RadiusM: 100, StaleAfter: time.Minute})
 		if err != nil {
 			t.Fatal(err)
@@ -128,9 +131,6 @@ func TestRetiredChargerSupersedesNothing(t *testing.T) {
 		shown := false
 		for _, r := range rows {
 			shown = shown || r.CPOID == "sup-reg"
-		}
-		if _, err := s.RecomputeSuperseded(ctx); err != nil {
-			t.Fatal(err)
 		}
 		var flag bool
 		if err := s.Pool.QueryRow(ctx, `SELECT superseded FROM charger WHERE cpo_id='sup-reg'`).Scan(&flag); err != nil {
@@ -145,4 +145,43 @@ func TestRetiredChargerSupersedesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(true)
+}
+
+// The grid that preselects neighbours must not lose or add any: compare with the
+// distance rule itself around cell borders, at several latitudes.
+func TestRecomputeSuperseded_MatchesDistanceRule(t *testing.T) {
+	ctx := t.Context()
+	s, err := New(ctx, testdb.DSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for id, typ := range map[string]string{"grid-rich": "ocpi", "grid-reg": "irve"} {
+		if err := s.SeedCPO(ctx, CPO{ID: id, Name: id, OCPIBaseURL: "https://example.invalid", SourceType: typ}); err != nil {
+			t.Fatal(err)
+		}
+		resetCPO(t, s, id)
+		defer resetCPO(t, s, id)
+	}
+	if _, err := s.Pool.Exec(ctx, `
+		INSERT INTO charger (cpo_id, evse_uid, connector_id, geom, plug_type)
+		SELECT src, src||n||'/'||lat, '1',
+		       ST_SetSRID(ST_MakePoint(-0.003 + 0.006*((n*k*7919) % 1000)/1000.0, lat + 0.003*((n*k*104729) % 997)/997.0), 4326)::geography,
+		       CASE WHEN n % 3 = 0 THEN 'CHADEMO' ELSE 'IEC_62196_T2' END
+		  FROM (VALUES ('grid-rich', 1), ('grid-reg', 13)) v(src, k), generate_series(1, 60) n, unnest(ARRAY[0.0, 36.0, 51.0, 71.9]) lat`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RecomputeSuperseded(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var flagged, wrong int
+	if err := s.Pool.QueryRow(ctx, `
+		SELECT count(*) FILTER (WHERE r.superseded), count(*) FILTER (WHERE r.superseded <> EXISTS (
+			SELECT 1 FROM charger d WHERE d.cpo_id='grid-rich' AND d.plug_type = r.plug_type AND ST_DWithin(d.geom, r.geom, 40)))
+		  FROM charger r WHERE r.cpo_id='grid-reg'`).Scan(&flagged, &wrong); err != nil {
+		t.Fatal(err)
+	}
+	if wrong != 0 || flagged == 0 || flagged == 240 {
+		t.Errorf("%d of 240 flagged, %d wrong", flagged, wrong)
+	}
 }

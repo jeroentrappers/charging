@@ -39,6 +39,10 @@ func TestCrossSourceDedup(t *testing.T) {
 	mk("bnetza", "bn-dup", 54.5861, 8.9900, "GP Joule Connect GmbH · Struckum")
 	mk("bnetza", "bn-lone", 54.5900, 8.9900, "Some Other Operator · Solo")
 
+	if _, err := st.RecomputeSuperseded(ctx); err != nil {
+		t.Fatalf("recompute superseded: %v", err)
+	}
+
 	names := func(q store.NearbyQuery) map[string]bool {
 		res, err := st.CheapestNearby(ctx, q)
 		if err != nil {
@@ -73,11 +77,7 @@ func TestCrossSourceDedup(t *testing.T) {
 		t.Error("IncludeDuplicates should keep the co-located BNetzA dup")
 	}
 
-	// Export dedup is flag-based: recompute, then the co-located BNetzA dup is
-	// dropped from the export (the lone one is kept).
-	if _, err := st.RecomputeSuperseded(ctx); err != nil {
-		t.Fatalf("recompute superseded: %v", err)
-	}
+	// The export drops the co-located BNetzA dup too and keeps the lone one.
 	seen := map[string]bool{}
 	if err := st.ExportStream(ctx, func(e store.ExportCharger) error {
 		seen[e.EVSEUID] = true

@@ -790,7 +790,7 @@ type NearbyQuery struct {
 	Limit      int           `json:"limit"`
 	// IncludeDuplicates keeps cross-source duplicates — a blanket location-only
 	// register row (bnetza/irve) co-located with a richer priced+live source.
-	// By default those register rows are hidden (see supersededByRicherSource).
+	// By default those register rows are hidden (charger.superseded, see RecomputeSuperseded).
 	IncludeDuplicates bool `json:"include_duplicates"`
 	// Cluster: the caller will group the rows by location+power afterwards, so the
 	// query should return the full candidate set (priced AND unpriced) rather than
@@ -802,22 +802,6 @@ type NearbyQuery struct {
 // registerTypes are the location-only register sources (no price, no live
 // status) whose rows are hidden where a richer source covers the same spot.
 const registerTypes = `'bnetza','irve','antwerpen'`
-
-// supersededByRicherSource is a SQL boolean (referencing the charger alias `c`
-// and cpo alias `p`) that is TRUE when a row is a redundant cross-source
-// duplicate: it comes from a blanket location-only register (bnetza/irve) AND a
-// richer source — one carrying ad-hoc price + live status — already covers the
-// same physical spot (within 40 m, same normalised plug). A retired or private
-// charger covers nothing: it is not shown itself. We hide the register
-// copy so e.g. a GP JOULE site published via both BNetzA and the Mobilithek
-// AFIR push appears once, as the priced version. Rich sources are never hidden.
-const supersededByRicherSource = `
-	COALESCE(p.source_type,'') IN (` + registerTypes + `) AND EXISTS (
-		SELECT 1 FROM charger dc JOIN cpo dp ON dp.id = dc.cpo_id
-		 WHERE dp.source_type NOT IN (` + registerTypes + `)
-		   AND dc.id <> c.id AND NOT dc.retired AND NOT dc.private
-		   AND ST_DWithin(dc.geom, c.geom, 40)
-		   AND upper(replace(COALESCE(dc.plug_type,''),'_','')) = upper(replace(COALESCE(c.plug_type,''),'_','')))`
 
 // CheapestNearby returns candidate chargers within radius (and matching the
 // filters), ordered by distance (nearest first), including the structured
@@ -851,19 +835,17 @@ func (s *Store) CheapestNearby(ctx context.Context, q NearbyQuery) ([]NearbyChar
 		LEFT JOIN cpo p ON p.id = c.cpo_id
 		WHERE ST_DWithin(c.geom, ST_SetSRID(ST_MakePoint($2,$1),4326)::geography, $3)
 		  AND (NOT $6 OR (COALESCE(st.available_count,0) > 0 AND %s))
-		  AND ($10 OR NOT (%s))
 		ORDER BY dist ASC
-		LIMIT $7`, freshExpr, freshExpr, supersededByRicherSource)
+		LIMIT $7`, freshExpr, freshExpr)
 	// Narrow to the nearest chargers on the charger table alone before joining
 	// status and tariff: a 50 km search in the Randstad matched 82k chargers and
 	// joined every one of them only to keep the nearest 3000. The candidates come
-	// from a nearest-first (KNN) walk of the geo index that stops at twice the
-	// limit, leaving room for the duplicates the outer filter drops; the radius is
-	// applied to those. Filtering the radius inside the walk instead makes the
+	// from a nearest-first (KNN) walk of the geo index that stops at the limit;
+	// the radius is applied to those. Filtering the radius inside the walk instead makes the
 	// planner compute the exact distance of every charger in the bounding box
 	// first (168k around Amsterdam, ~0.6 s against ~0.07 s).
 	//
-	// "Available only" can drop far more than twice the limit, so it takes every
+	// "Available only" is filtered after that and can drop most of them, so it takes every
 	// charger in the radius (LIMIT NULL = all). It, and a plug or power filter
 	// that may match fewer chargers than the limit in the whole of Europe, keep
 	// the radius in the walk: unbounded, a KNN walk would visit the whole table.
@@ -873,8 +855,7 @@ func (s *Store) CheapestNearby(ctx context.Context, q NearbyQuery) ([]NearbyChar
 		radiusInWalk = "ST_DWithin(c.geom, ST_SetSRID(ST_MakePoint($2,$1),4326)::geography, $3)"
 	}
 	if !q.OnlyAvail {
-		n := 2 * q.Limit
-		candidates = &n
+		candidates = &q.Limit
 	}
 	query = `
 		WITH cand AS MATERIALIZED (
@@ -884,6 +865,7 @@ func (s *Store) CheapestNearby(ctx context.Context, q NearbyQuery) ([]NearbyChar
 			  AND ($4 = 0 OR COALESCE(c.power_kw,0) >= $4)
 			  AND ($5 = '' OR upper(replace(c.plug_type,'_','')) = upper(replace($5,'_','')))
 			  AND ($9 OR NOT c.private)
+			  AND ($10 OR NOT c.superseded)
 			ORDER BY c.geom <-> ST_SetSRID(ST_MakePoint($2,$1),4326)::geography
 			LIMIT $11)` + query
 
@@ -1290,6 +1272,8 @@ func (s *Store) chargerListIDs(ctx context.Context, q ChargerListQuery) ([]int64
 	switch {
 	case q.Sort == "" || q.Sort == ChargerListColID:
 		order = "c.id " + dir
+	case q.Sort == ChargerListColName: // never NULL; a plain order matches charger_name_ix both ways
+		order = chargerListSortExpr(q.Sort) + " " + dir + ", c.id " + dir
 	case q.Sort == ChargerListColPrice && q.HasPrice:
 		// No NULLs here: an inner join and a plain order match the index.
 		from = strings.Replace(from, "LEFT JOIN tariff_version", "JOIN tariff_version", 1)

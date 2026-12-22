@@ -1,5 +1,7 @@
 # Build all three binaries, ship them on a minimal static base.
-FROM golang:1.26 AS build
+# The exact patch release, the same as in go.mod: a host keeps building with an
+# old image of the floating tag, without its later security fixes.
+FROM golang:1.26.12 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download

@@ -98,3 +98,23 @@ func samePrices(oldC, newC *float64, oldP, newP map[string]float64) bool {
 	}
 	return true
 }
+
+// supersededEvery bounds how long a charger published by both a register and a
+// richer source can show twice, or a register entry stay hidden after the richer
+// one is gone.
+const supersededEvery = 15 * time.Minute
+
+// runSuperseded keeps the duplicate flags that the public search filters on
+// current. The export refreshes them too, right before a full dump.
+func (s *Scheduler) runSuperseded(ctx context.Context) {
+	for {
+		if _, err := s.eng.Store.RecomputeSuperseded(ctx); err != nil && ctx.Err() == nil {
+			s.log.Error("recompute superseded chargers", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(supersededEvery):
+		}
+	}
+}

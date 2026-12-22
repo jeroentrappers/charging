@@ -53,6 +53,7 @@ func (s *Scheduler) Run(ctx context.Context) {
 	s.ensureCrawlers(ctx, srcs)
 	go s.runMobilithekReconcile(ctx)
 	go s.runReprice(ctx)
+	go s.runSuperseded(ctx)
 
 	ticker := time.NewTicker(s.reloadEvery)
 	defer ticker.Stop()

@@ -212,9 +212,8 @@
   changed_when: false   # setting a role's password to what it already is is not a change
 
 # --- build + run --------------------------------------------------------
-# --pull: the base images are floating tags (golang:1.26, nginx:alpine), and
-# without it the host kept building with the Go patch release it first pulled,
-# months of standard-library security fixes behind.
+# --pull: some base images are floating tags (nginx, node, distroless); without it
+# the host keeps building on the ones it first pulled.
 - name: Build images on current base images
   ansible.builtin.command:
     chdir: "{{ charging_dir }}"
