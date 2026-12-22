@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/appmire/charging/internal/httperr"
 	"github.com/appmire/charging/internal/model"
 )
 
@@ -248,7 +249,7 @@ func get(ctx context.Context, u, token string) ([]byte, error) {
 	req.Header.Set("Accept", "application/json")
 	resp, err := (&http.Client{Timeout: 180 * time.Second}).Do(req)
 	if err != nil {
-		return nil, err
+		return nil, httperr.Redact(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

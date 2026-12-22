@@ -106,7 +106,11 @@ func IsProfile(key string) bool {
 }
 
 // session builds the pricing Session for a resolved profile at the reference time.
-func (p ResolvedProfile) session() Session { return p.sessionAt(referenceTime()) }
+func (p ResolvedProfile) session() Session {
+	s := p.sessionAt(referenceTime())
+	s.Date = today()
+	return s
+}
 
 func (p ResolvedProfile) sessionAt(at time.Time) Session {
 	return Session{KWh: p.MeteredKW, Power: p.TierKW, AvgPower: p.AvgKW, At: at}
@@ -154,21 +158,25 @@ func AllPrices(t model.Tariff, chargerPowerKW float64, currentType string, v Veh
 // value, even ones whose power doesn't match a standard tier). DC duration uses
 // a taper factor.
 func Headline(t model.Tariff, chargerPowerKW float64, currentType string, v Vehicle) (float64, bool) {
-	return HeadlineAt(t, chargerPowerKW, currentType, v, referenceTime())
+	return headline(t, chargerPowerKW, currentType, v, referenceTime(), today())
 }
 
 // HeadlineAt is Headline evaluated at a specific time (for time-of-day tariffs).
 func HeadlineAt(t model.Tariff, chargerPowerKW float64, currentType string, v Vehicle, at time.Time) (float64, bool) {
+	return headline(t, chargerPowerKW, currentType, v, at, at)
+}
+
+func headline(t model.Tariff, chargerPowerKW float64, currentType string, v Vehicle, at, date time.Time) (float64, bool) {
 	if chargerPowerKW <= 0 {
 		// No power info: fall back to a 30 kWh energy-only basket.
-		return Evaluate(t, Session{KWh: StandardKWh, Power: 0, At: at})
+		return Evaluate(t, Session{KWh: StandardKWh, Power: 0, At: at, Date: date})
 	}
 	metered := socWindow(0.70)(v) / efficiency(currentType)
 	avg := chargerPowerKW
 	if currentType == model.CurrentDC {
 		avg = chargerPowerKW * dcTaper
 	}
-	return Evaluate(t, Session{KWh: metered, Power: chargerPowerKW, AvgPower: avg, At: at})
+	return Evaluate(t, Session{KWh: metered, Power: chargerPowerKW, AvgPower: avg, At: at, Date: date})
 }
 
 // CustomSession is a session the user defines themselves instead of picking a

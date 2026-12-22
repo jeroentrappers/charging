@@ -21,6 +21,7 @@ import (
 
 	"golang.org/x/time/rate"
 
+	"github.com/appmire/charging/internal/httperr"
 	"github.com/appmire/charging/internal/model"
 )
 
@@ -68,7 +69,7 @@ func (c *Client) ensureToken(ctx context.Context) (string, error) {
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return "", err
+		return "", httperr.Redact(err)
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -104,7 +105,7 @@ func (c *Client) get(ctx context.Context, path string) ([]byte, int, error) {
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, httperr.Redact(err)
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
@@ -229,11 +230,22 @@ func (c *Client) Locations(ctx context.Context, cpoID, country string) ([]model.
 				}
 			}
 		}
-		if seen < perPage || (lr.Meta.Total > 0 && page*perPage >= lr.Meta.Total) {
+		if lastPage(page, seen, perPage, lr.Meta.PerPage, lr.Meta.Total) {
 			break
 		}
 	}
 	return out, nil
+}
+
+// lastPage reports whether a list page is the last one. The server may serve
+// fewer sites per page than we ask for; it states the size it used as perPage,
+// and a page is only short relative to that.
+func lastPage(page, seen, asked, served, total int) bool {
+	size := asked
+	if served > 0 {
+		size = served
+	}
+	return seen == 0 || seen < size || (total > 0 && page*size >= total)
 }
 
 // ---- per-EVSE status (availability + ad-hoc price) ----

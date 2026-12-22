@@ -167,7 +167,7 @@ func (c *Cache) Rates(ctx context.Context) *Rates {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.rates != nil && time.Now().Before(c.nextTry) {
+	if time.Now().Before(c.nextTry) { // also after a first fetch that failed: rates is nil then
 		return c.rates
 	}
 	r, err := Fetch(ctx, c.URL)

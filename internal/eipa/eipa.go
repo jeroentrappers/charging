@@ -32,6 +32,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/appmire/charging/internal/datex"
+	"github.com/appmire/charging/internal/httperr"
 	"github.com/appmire/charging/internal/model"
 )
 
@@ -233,12 +235,12 @@ func (c *Client) get(ctx context.Context, file string, into any) error {
 	u := c.Base + "/" + file + "/" + c.Token
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return err
+		return fmt.Errorf("eipa %s: %w", file, httperr.Redact(err))
 	}
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return fmt.Errorf("eipa %s: %w", file, err)
+		return fmt.Errorf("eipa %s: %w", file, httperr.Redact(err)) // the URL holds the token
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -344,8 +346,8 @@ func statusVocab(s *dynamicStatus, now time.Time) string {
 // charger as cheaper than a driver might actually pay. Gas and hydrogen units
 // (m3, kg) are ignored.
 func buildTariff(id string, prices []dynamicPrice) (model.Tariff, bool) {
-	energy, ok1 := pickPrice(prices, "kwh")
-	perMin, ok2 := pickPrice(prices, "min")
+	energy, _, ok1 := pickPrice(prices, "kwh")
+	perMin, label, ok2 := pickPrice(prices, "min")
 	if !ok1 && !ok2 {
 		return model.Tariff{}, false
 	}
@@ -354,8 +356,9 @@ func buildTariff(id string, prices []dynamicPrice) (model.Tariff, bool) {
 		comps = append(comps, model.PriceComponent{Type: "ENERGY", Price: energy})
 	}
 	if ok2 {
-		// EIPA quotes per minute; our TIME component is per hour.
-		comps = append(comps, model.PriceComponent{Type: "TIME", Price: round2(perMin * 60)})
+		// EIPA quotes per minute; our TIME component is per hour. When the fee only
+		// starts later, the label says so ("0.50 zł/min (naliczany po 60 min)").
+		comps = append(comps, model.PriceComponent{Type: "TIME", Price: round2(perMin * 60), AfterMinutes: datex.GraceMinutes(label)})
 	}
 	return model.Tariff{
 		OCPIID:   id,
@@ -376,17 +379,15 @@ const (
 	maxPricePerMin = 5.0  // ≈ €70/hour
 )
 
-// pickPrice returns the price to use for one unit: an explicitly ad-hoc labelled
+// pickPrice returns the price to use for one unit, with its label: an explicitly ad-hoc labelled
 // variant if present, else the highest. Zero, unparseable and implausible values
 // are ignored so a point with no published price cannot look free, and a
 // mis-published one cannot look absurd.
-func pickPrice(prices []dynamicPrice, unit string) (float64, bool) {
+func pickPrice(prices []dynamicPrice, unit string) (price float64, label string, ok bool) {
 	ceiling := maxPricePerKWh
 	if unit == "min" {
 		ceiling = maxPricePerMin
 	}
-	var best float64
-	var found bool
 	for _, p := range prices {
 		if !strings.EqualFold(strings.TrimSpace(p.Unit), unit) {
 			continue
@@ -396,13 +397,13 @@ func pickPrice(prices []dynamicPrice, unit string) (float64, bool) {
 			continue
 		}
 		if isAdHocLiteral(p.Literal) {
-			return v, true
+			return v, p.Literal, true
 		}
-		if v > best {
-			best, found = v, true
+		if v > price {
+			price, label, ok = v, p.Literal, true
 		}
 	}
-	return best, found
+	return price, label, ok
 }
 
 // isAdHocLiteral spots the drive-up variant among a point's price labels. The

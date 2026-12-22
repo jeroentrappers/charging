@@ -22,6 +22,7 @@ package econtrol
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -32,6 +33,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/appmire/charging/internal/httperr"
 	"github.com/appmire/charging/internal/model"
 )
 
@@ -51,6 +53,18 @@ const DefaultConcurrency = 4
 // outage or a revoked key has to surface as a failed run rather than a silently
 // shrinking register (which would also trip the retire guard).
 const maxFailureRatio = 0.05
+
+// ErrPartial is returned by Stations and Points together with their result when
+// some requests kept failing, few enough to be tolerated (maxFailureRatio). What
+// was read is good, but a charger missing from it may merely be behind one of
+// the failed requests.
+var ErrPartial = errors.New("econtrol: incomplete crawl")
+
+// crawlAttempts is how often the crawl tries one request; crawlBackoff is
+// multiplied by the attempt number between tries.
+const crawlAttempts = 3
+
+var crawlBackoff = time.Second
 
 // ---- wire types ----
 
@@ -156,10 +170,11 @@ func New(base, credential string) *Client {
 	}
 }
 
-// Stations walks operators → stations and returns every active site.
+// Stations walks operators → stations and returns every active site. See
+// ErrPartial for a result that comes with an error.
 func (c *Client) Stations(ctx context.Context, country string) ([]Station, error) {
 	var operators []operatorJSON
-	if err := c.get(ctx, "/countries/"+country+"/operators", &operators); err != nil {
+	if err := c.getRetry(ctx, "/countries/"+country+"/operators", &operators); err != nil {
 		return nil, fmt.Errorf("operators: %w", err)
 	}
 
@@ -175,7 +190,7 @@ func (c *Client) Stations(ctx context.Context, country string) ([]Station, error
 		g.Go(func() error {
 			var stations []stationJSON
 			path := "/countries/" + country + "/operators/" + url.PathEscape(op.OperatorID) + "/stations"
-			err := c.get(gctx, path, &stations)
+			err := c.getRetry(gctx, path, &stations)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
@@ -194,11 +209,14 @@ func (c *Client) Stations(ctx context.Context, country string) ([]Station, error
 			return nil
 		})
 	}
-	if err := g.Wait(); err != nil {
+	if err := errors.Join(g.Wait(), ctx.Err()); err != nil {
 		return nil, err
 	}
 	if tooManyFailed(failed, len(operators)) {
 		return nil, fmt.Errorf("%d of %d operators failed, first: %w", failed, len(operators), firstErr)
+	}
+	if failed > 0 {
+		return out, fmt.Errorf("%w: %d of %d operators failed, first: %w", ErrPartial, failed, len(operators), firstErr)
 	}
 	return out, nil
 }
@@ -210,7 +228,8 @@ func tooManyFailed(failed, total int) bool {
 }
 
 // Points fetches the EVSEs of every station and maps them to canonical
-// connectors plus their ad-hoc tariffs.
+// connectors plus their ad-hoc tariffs. See ErrPartial for a result that comes
+// with an error.
 func (c *Client) Points(ctx context.Context, cpoID, country string, stations []Station) ([]model.Connector, map[string]model.Tariff, error) {
 	var mu sync.Mutex
 	conns := make([]model.Connector, 0, len(stations)*2)
@@ -227,7 +246,7 @@ func (c *Client) Points(ctx context.Context, cpoID, country string, stations []S
 			var points []pointJSON
 			path := "/countries/" + country + "/operators/" + url.PathEscape(st.OperatorID) +
 				"/stations/" + url.PathEscape(st.Station.StationID) + "/points"
-			err := c.get(gctx, path, &points)
+			err := c.getRetry(gctx, path, &points)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
@@ -250,11 +269,14 @@ func (c *Client) Points(ctx context.Context, cpoID, country string, stations []S
 			return nil
 		})
 	}
-	if err := g.Wait(); err != nil {
+	if err := errors.Join(g.Wait(), ctx.Err()); err != nil {
 		return nil, nil, err
 	}
 	if tooManyFailed(failed, len(stations)) {
 		return nil, nil, fmt.Errorf("%d of %d stations failed, first: %w", failed, len(stations), firstErr)
+	}
+	if failed > 0 {
+		return conns, tariffs, fmt.Errorf("%w: %d of %d stations failed, first: %w", ErrPartial, failed, len(stations), firstErr)
 	}
 	return conns, tariffs, nil
 }
@@ -264,6 +286,40 @@ func (c *Client) concurrency() int {
 		return c.Concurrency
 	}
 	return DefaultConcurrency
+}
+
+// statusError is an answer other than 200.
+type statusError int
+
+func (e statusError) Error() string { return fmt.Sprintf("http %d", int(e)) }
+
+// getRetry is get for the crawl: it retries what may pass (network errors, a
+// garbled body, 429 and 5xx), and reads a 404 as an empty list, since the
+// operator or station was removed after we read the level above it.
+func (c *Client) getRetry(ctx context.Context, path string, into any) error {
+	var err error
+	for attempt := 0; attempt < crawlAttempts; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Duration(attempt) * crawlBackoff):
+			}
+		}
+		if err = c.get(ctx, path, into); err == nil {
+			return nil
+		}
+		var se statusError
+		if errors.As(err, &se) {
+			if se == http.StatusNotFound {
+				return nil
+			}
+			if se != http.StatusTooManyRequests && se < 500 {
+				return err
+			}
+		}
+	}
+	return err
 }
 
 func (c *Client) get(ctx context.Context, path string, into any) error {
@@ -277,7 +333,7 @@ func (c *Client) get(ctx context.Context, path string, into any) error {
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return err
+		return httperr.Redact(err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
@@ -285,7 +341,7 @@ func (c *Client) get(ctx context.Context, path string, into any) error {
 		return err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("http %d", resp.StatusCode)
+		return statusError(resp.StatusCode)
 	}
 	if err := json.Unmarshal(body, into); err != nil {
 		return fmt.Errorf("decode: %w", err)

@@ -4,9 +4,13 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -27,6 +31,17 @@ type Sink interface {
 	DeleteTariff(ctx context.Context, cpoID, tariffID string) error
 }
 
+// PushedObjects is implemented by a Sink that remembers what was pushed. Without
+// it partial updates (PATCH, EVSE and connector level) are refused.
+type PushedObjects interface {
+	PushedLocation(cpoID, locationID string) (Location, bool)
+	PushedTariff(cpoID, tariffID string) (Tariff, bool)
+}
+
+// maxPushBytes bounds one pushed object. The largest real locations are a few
+// hundred kB.
+const maxPushBytes = 8 << 20
+
 // Server implements the eMSP side of OCPI 2.2.1: the versions/credentials
 // handshake endpoints and the Locations/Tariffs receiver interface (push).
 type Server struct {
@@ -35,6 +50,8 @@ type Server struct {
 	Authorize func(token string) (string, bool) // incoming token -> cpo id
 	Sink      Sink
 	Log       *slog.Logger
+
+	changeMu sync.Mutex // serializes partial updates
 }
 
 // Routes returns the OCPI sub-router (mount it at /ocpi).
@@ -47,11 +64,15 @@ func (s *Server) Routes() http.Handler {
 	r.Post("/2.2.1/credentials", s.postCredentials)
 	r.Delete("/2.2.1/credentials", s.deleteCredentials)
 
-	// Receiver interface: a CPO pushes full objects. We accept location- and
-	// tariff-level PUT/PATCH/DELETE (deeper EVSE/connector paths fold into the
-	// location). object_id is the last path segment.
+	// Receiver interface: a CPO pushes full objects (PUT), and changes to them:
+	// PATCH, or PUT of a single EVSE or connector. The latter are folded into the
+	// location pushed before, see changeLocation.
 	r.Put("/2.2.1/locations/{cc}/{pid}/{lid}", s.putLocation)
-	r.Patch("/2.2.1/locations/{cc}/{pid}/{lid}", s.putLocation)
+	r.Patch("/2.2.1/locations/{cc}/{pid}/{lid}", s.changeLocation)
+	for _, p := range []string{"/{evse}", "/{evse}/{conn}"} {
+		r.Put("/2.2.1/locations/{cc}/{pid}/{lid}"+p, s.changeLocation)
+		r.Patch("/2.2.1/locations/{cc}/{pid}/{lid}"+p, s.changeLocation)
+	}
 	r.Delete("/2.2.1/locations/{cc}/{pid}/{lid}", s.deleteLocation)
 	r.Put("/2.2.1/tariffs/{cc}/{pid}/{tid}", s.putTariff)
 	r.Patch("/2.2.1/tariffs/{cc}/{pid}/{tid}", s.putTariff)
@@ -107,7 +128,7 @@ func (s *Server) getCredentials(w http.ResponseWriter, r *http.Request) {
 // we issued out-of-band and their credentials; we ACK with ours.
 func (s *Server) postCredentials(w http.ResponseWriter, r *http.Request) {
 	var theirs Credentials
-	_ = json.NewDecoder(r.Body).Decode(&theirs)
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, maxPushBytes)).Decode(&theirs)
 	s.okObj(w, s.ourCredentials("", r))
 }
 
@@ -128,12 +149,21 @@ func (s *Server) ourCredentials(token string, r *http.Request) Credentials {
 	}
 }
 
+// putLocation stores a full Location object.
 func (s *Server) putLocation(w http.ResponseWriter, r *http.Request) {
-	var loc Location
-	if err := json.NewDecoder(r.Body).Decode(&loc); err != nil {
+	body, ok := s.body(w, r)
+	if !ok {
+		return
+	}
+	loc, err := Unmarshal[Location](body)
+	if err != nil {
 		s.fail(w, http.StatusBadRequest, 2001, "invalid body")
 		return
 	}
+	s.storeLocation(w, r, loc)
+}
+
+func (s *Server) storeLocation(w http.ResponseWriter, r *http.Request, loc Location) {
 	if loc.ID == "" {
 		loc.ID = chi.URLParam(r, "lid")
 	}
@@ -145,14 +175,137 @@ func (s *Server) putLocation(w http.ResponseWriter, r *http.Request) {
 	s.okObj(w, loc)
 }
 
+// changeLocation applies every push that is not a whole Location: a PATCH of the
+// location, or a PUT/PATCH of one of its EVSEs or connectors. These only make
+// sense on top of the object pushed before, so without that the CPO is told to
+// send it (OCPI 2003, unknown location).
+func (s *Server) changeLocation(w http.ResponseWriter, r *http.Request) {
+	body, ok := s.body(w, r)
+	if !ok {
+		return
+	}
+	s.changeMu.Lock() // read, change, store: two patches must not overwrite each other
+	defer s.changeMu.Unlock()
+	var cur Location
+	known := false
+	if p, ok := s.Sink.(PushedObjects); ok {
+		cur, known = p.PushedLocation(cpoFrom(r), chi.URLParam(r, "lid"))
+	}
+	if !known {
+		s.fail(w, http.StatusNotFound, 2003, "unknown location: PUT the full object first")
+		return
+	}
+	loc, err := applyLocationChange(cur, chi.URLParam(r, "evse"), chi.URLParam(r, "conn"), r.Method == http.MethodPatch, body)
+	if err != nil {
+		s.fail(w, http.StatusBadRequest, 2001, "invalid body")
+		return
+	}
+	s.storeLocation(w, r, loc)
+}
+
+// applyLocationChange returns cur with body applied at the location (evseUID
+// ""), one EVSE (connID "") or one connector. A patch overlays the fields it
+// carries, otherwise body replaces the object; an EVSE or connector that is not
+// there yet is added. cur itself, which others may be reading, is not modified.
+func applyLocationChange(cur Location, evseUID, connID string, patch bool, body []byte) (Location, error) {
+	loc := cur
+	if evseUID == "" {
+		return change(cur, patch, body)
+	}
+	loc.EVSEs = slices.Clone(cur.EVSEs)
+	i := slices.IndexFunc(loc.EVSEs, func(e EVSE) bool { return e.UID == evseUID })
+	if i < 0 {
+		loc.EVSEs = append(loc.EVSEs, EVSE{UID: evseUID})
+		i = len(loc.EVSEs) - 1
+	}
+	evse := loc.EVSEs[i]
+	var err error
+	if connID == "" {
+		evse, err = change(evse, patch, body)
+		evse.UID = evseUID
+	} else {
+		evse.Connectors = slices.Clone(evse.Connectors)
+		k := slices.IndexFunc(evse.Connectors, func(c Connector) bool { return c.ID == connID })
+		if k < 0 {
+			evse.Connectors = append(evse.Connectors, Connector{ID: connID})
+			k = len(evse.Connectors) - 1
+		}
+		evse.Connectors[k], err = change(evse.Connectors[k], patch, body)
+		evse.Connectors[k].ID = connID
+	}
+	loc.EVSEs[i] = evse
+	return loc, err
+}
+
+// change returns the object in body or, for a patch, old with the top-level
+// fields present in body replaced.
+func change[T any](old T, patch bool, body []byte) (T, error) {
+	if !patch {
+		return Unmarshal[T](body)
+	}
+	fields := map[string]json.RawMessage{}
+	b, err := json.Marshal(old)
+	if err != nil {
+		return old, err
+	}
+	if err := json.Unmarshal(b, &fields); err != nil {
+		return old, err
+	}
+	if err := json.Unmarshal(body, &fields); err != nil {
+		return old, err
+	}
+	if b, err = json.Marshal(fields); err != nil {
+		return old, err
+	}
+	v, err := Unmarshal[T](b)
+	if err != nil {
+		return old, err
+	}
+	return v, nil
+}
+
+// body reads a pushed object of bounded size, answering the request itself when
+// that fails.
+func (s *Server) body(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxPushBytes))
+	if err == nil {
+		return b, true
+	}
+	var tooBig *http.MaxBytesError
+	if errors.As(err, &tooBig) {
+		s.fail(w, http.StatusRequestEntityTooLarge, 2001, "body too large")
+	} else {
+		s.fail(w, http.StatusBadRequest, 2001, "invalid body")
+	}
+	return nil, false
+}
+
 func (s *Server) deleteLocation(w http.ResponseWriter, r *http.Request) {
 	_ = s.Sink.DeleteLocation(r.Context(), cpoFrom(r), chi.URLParam(r, "lid"))
 	s.ok(w, []any{})
 }
 
 func (s *Server) putTariff(w http.ResponseWriter, r *http.Request) {
-	var t Tariff
-	if err := json.NewDecoder(r.Body).Decode(&t); err != nil {
+	body, ok := s.body(w, r)
+	if !ok {
+		return
+	}
+	var cur Tariff
+	patch := r.Method == http.MethodPatch
+	if patch {
+		s.changeMu.Lock()
+		defer s.changeMu.Unlock()
+		known := false
+		if p, ok := s.Sink.(PushedObjects); ok {
+			cur, known = p.PushedTariff(cpoFrom(r), chi.URLParam(r, "tid"))
+		}
+		if !known {
+			s.fail(w, http.StatusNotFound, 2003, "unknown tariff: PUT the full object first")
+			return
+		}
+	}
+	t, err := change(cur, patch, body)
+	if err != nil {
 		s.fail(w, http.StatusBadRequest, 2001, "invalid body")
 		return
 	}

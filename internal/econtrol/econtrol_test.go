@@ -2,11 +2,13 @@ package econtrol
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/appmire/charging/internal/model"
 )
@@ -191,7 +193,15 @@ func priceOf(t model.Tariff, kind string) float64 {
 
 // A pass is ~15,800 requests, so the odd failure must not discard everything —
 // but a widespread one has to fail the pass rather than shrink the register.
+func fastRetries(t *testing.T) {
+	t.Helper()
+	old := crawlBackoff
+	crawlBackoff = time.Millisecond
+	t.Cleanup(func() { crawlBackoff = old })
+}
+
 func TestPoints_ToleratesIsolatedFailuresButNotWidespreadOnes(t *testing.T) {
+	fastRetries(t)
 	var fail atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/points") {
@@ -221,8 +231,8 @@ func TestPoints_ToleratesIsolatedFailuresButNotWidespreadOnes(t *testing.T) {
 	}})
 
 	conns, _, err := c.Points(context.Background(), "at-econtrol", "AT", stations)
-	if err != nil {
-		t.Fatalf("one bad station out of 41 should not fail the pass: %v", err)
+	if !errors.Is(err, ErrPartial) {
+		t.Fatalf("one bad station out of 41: err = %v, want the data with ErrPartial", err)
 	}
 	if len(conns) != 40*4 {
 		t.Errorf("got %d connectors, want the 40 good stations' points", len(conns))
@@ -231,7 +241,7 @@ func TestPoints_ToleratesIsolatedFailuresButNotWidespreadOnes(t *testing.T) {
 	// Now everything fails: the pass must error instead of reporting an empty
 	// register (which would otherwise look like every Austrian charger vanished).
 	fail.Store(true)
-	if _, _, err := c.Points(context.Background(), "at-econtrol", "AT", stations); err == nil {
-		t.Error("want an error when every station fails")
+	if _, _, err := c.Points(context.Background(), "at-econtrol", "AT", stations); err == nil || errors.Is(err, ErrPartial) {
+		t.Error("want a real error when every station fails")
 	}
 }

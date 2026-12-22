@@ -65,10 +65,16 @@ type stubSink struct {
 	tar *Tariff
 }
 
-func (s *stubSink) PutLocation(_ context.Context, cpo string, l Location) error { s.cpo, s.loc = cpo, &l; return nil }
-func (s *stubSink) DeleteLocation(context.Context, string, string) error        { return nil }
-func (s *stubSink) PutTariff(_ context.Context, cpo string, t Tariff) error     { s.cpo, s.tar = cpo, &t; return nil }
-func (s *stubSink) DeleteTariff(context.Context, string, string) error          { return nil }
+func (s *stubSink) PutLocation(_ context.Context, cpo string, l Location) error {
+	s.cpo, s.loc = cpo, &l
+	return nil
+}
+func (s *stubSink) DeleteLocation(context.Context, string, string) error { return nil }
+func (s *stubSink) PutTariff(_ context.Context, cpo string, t Tariff) error {
+	s.cpo, s.tar = cpo, &t
+	return nil
+}
+func (s *stubSink) DeleteTariff(context.Context, string, string) error { return nil }
 
 func TestServer_ReceiverAndAuth(t *testing.T) {
 	sink := &stubSink{}

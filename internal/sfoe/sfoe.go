@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net/http"
 	"net/url"
@@ -45,9 +46,10 @@ const (
 	// statusOverlap re-asks for a little before the last pass, so a record
 	// that arrived while we were reading is never missed.
 	statusOverlap = 2 * time.Minute
+	// statusStep is how far the walk moves over a page that shows no progress.
+	statusStep = time.Minute
 	// maxStatusPages bounds one status walk (the cold start needs a few).
 	maxStatusPages = 60
-	bootstrapFrom  = "2020-01-01T00:00:00Z"
 )
 
 // Feed is one SFOE API endpoint's reader. Use For to share one per base URL
@@ -62,7 +64,7 @@ type Feed struct {
 	evseOf    map[string]string // "party|uid" -> our EVSE id (evse_id, else uid)
 	status    map[string]statusRec
 	since     time.Time // status read up to here (arrival time, our clock)
-	bootstrap bool      // status map populated from the beginning
+	bootstrap bool      // the walk from the beginning has started; since is valid
 }
 
 // locWire is an OCPI location with the party id SFOE carries (ids are unique
@@ -72,9 +74,12 @@ type locWire struct {
 	PartyID string `json:"party_id"`
 }
 
+// bootstrapFrom is where a cold start begins its status walk.
+var bootstrapFrom = time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+
 type statusRec struct {
 	Status      string
-	LastUpdated string // ISO 8601 UTC; compared as text
+	LastUpdated time.Time
 }
 
 var (
@@ -182,10 +187,19 @@ func (f *Feed) refreshLocations(ctx context.Context, force bool) error {
 
 // refreshStatus folds in every status received since the last read (or, on a
 // cold start, since the beginning).
+//
+// The endpoint selects by arrival but does not say when a record arrived, so the
+// walk moves on by the newest last_updated it has seen, which is never later
+// than the arrival unless the operator's clock is ahead. A timestamp in the
+// future is therefore read as "now", and never moves the walk: it would skip
+// everything in between, for good.
+//
+// since only reaches the present once a short page was read. A walk that runs
+// out of pages leaves it where it stopped, for the next pass to continue.
 func (f *Feed) refreshStatus(ctx context.Context) error {
 	from := bootstrapFrom
 	if f.bootstrap {
-		from = f.since.Add(-statusOverlap).UTC().Format(time.RFC3339)
+		from = f.since.Add(-statusOverlap)
 	}
 	started := time.Now()
 	for page := 0; page < maxStatusPages; page++ {
@@ -193,25 +207,47 @@ func (f *Feed) refreshStatus(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("sfoe status: %w", err)
 		}
-		maxLU := from
+		newest := from
 		for _, r := range recs {
+			at, ok := parseTime(r.LastUpdated)
+			if !ok || at.After(started) {
+				at = started
+			} else if at.After(newest) {
+				newest = at
+			}
 			key := r.PartyID + "|" + r.EVSEUID
-			if cur, ok := f.status[key]; !ok || r.LastUpdated >= cur.LastUpdated {
-				f.status[key] = statusRec{Status: r.Status, LastUpdated: r.LastUpdated}
-			}
-			if r.LastUpdated > maxLU {
-				maxLU = r.LastUpdated
+			if cur, ok := f.status[key]; !ok || !at.Before(cur.LastUpdated) {
+				f.status[key] = statusRec{Status: r.Status, LastUpdated: at}
 			}
 		}
-		// A short page is the end. A full one means more arrived: continue
-		// from the newest record seen (records are returned in arrival order).
-		if len(recs) < statusLimit || maxLU == from {
-			break
+		if len(recs) < statusLimit { // a short page is the end
+			f.since, f.bootstrap = started, true
+			return nil
 		}
-		from = maxLU
+		if !newest.After(from) {
+			// A full page of records that all changed before from, e.g. an
+			// operator resending old statuses. Nothing in it says how far it
+			// reached, so step over it.
+			newest = from.Add(statusStep)
+			slog.Warn("sfoe status: page without a newer timestamp, stepping on", "from", from)
+			if newest.After(started) {
+				newest = started
+			}
+		}
+		from = newest
+		f.since, f.bootstrap = from.Add(statusOverlap), true
 	}
-	f.since, f.bootstrap = started, true
 	return nil
+}
+
+// parseTime reads an OCPI timestamp; without a zone designator it is UTC.
+func parseTime(s string) (time.Time, bool) {
+	for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04:05.999999999"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
 }
 
 type statusWire struct {
@@ -221,8 +257,8 @@ type statusWire struct {
 	LastUpdated string `json:"last_updated"`
 }
 
-func (f *Feed) statusPage(ctx context.Context, from string) ([]statusWire, error) {
-	q := url.Values{"date_from": {from}, "limit": {strconv.Itoa(statusLimit)}}
+func (f *Feed) statusPage(ctx context.Context, from time.Time) ([]statusWire, error) {
+	q := url.Values{"date_from": {from.UTC().Format(time.RFC3339Nano)}, "limit": {strconv.Itoa(statusLimit)}}
 	body, _, err := f.get(ctx, f.base+"status?"+q.Encode())
 	if err != nil {
 		return nil, err
@@ -240,6 +276,7 @@ func (f *Feed) statusPage(ctx context.Context, from string) ([]statusWire, error
 // tariffWire is an OCPI tariff with the fields SFOE adds for VAT.
 type tariffWire struct {
 	ID          string    `json:"id"`
+	Type        string    `json:"type"`
 	Currency    string    `json:"currency"`
 	TaxIncluded string    `json:"tax_included"` // "YES" | "NO" | "N/A"
 	LastUpdated time.Time `json:"last_updated"`
@@ -269,7 +306,7 @@ func (f *Feed) tariffs(ctx context.Context) ([]ocpi.Tariff, error) {
 // grossTariff converts to the OCPI tariff our normalizer reads, adding the
 // stated VAT to net prices: we show what a driver pays.
 func grossTariff(w tariffWire) ocpi.Tariff {
-	t := ocpi.Tariff{ID: w.ID, Currency: w.Currency, LastUpdated: w.LastUpdated}
+	t := ocpi.Tariff{ID: w.ID, Type: w.Type, Currency: w.Currency, LastUpdated: w.LastUpdated}
 	net := strings.EqualFold(w.TaxIncluded, "NO")
 	for _, el := range w.Elements {
 		e := ocpi.TariffElement{Restrictions: el.Restrictions}
@@ -295,8 +332,8 @@ func fetchAll[T any](ctx context.Context, f *Feed, module string) ([]T, error) {
 		if err != nil {
 			return nil, fmt.Errorf("offset %d: %w", offset, err)
 		}
-		var env ocpi.Envelope[T]
-		if err := json.Unmarshal(body, &env); err != nil {
+		env, err := ocpi.Unmarshal[ocpi.Envelope[T]](body)
+		if err != nil {
 			return nil, fmt.Errorf("offset %d: decode: %w", offset, err)
 		}
 		if env.StatusCode != 0 && env.StatusCode != ocpi.StatusSuccess {
@@ -305,6 +342,9 @@ func fetchAll[T any](ctx context.Context, f *Feed, module string) ([]T, error) {
 		out = append(out, env.Data...)
 		offset += len(env.Data)
 		total, terr := strconv.Atoi(hdr.Get("X-Total-Count"))
+		if len(env.Data) == 0 && terr == nil && offset < total {
+			return nil, ocpi.ShortListError(module, offset, total)
+		}
 		if len(env.Data) == 0 || (terr == nil && offset >= total) || (terr != nil && len(env.Data) < pageLimit) {
 			return out, nil
 		}

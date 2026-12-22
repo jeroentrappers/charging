@@ -17,46 +17,74 @@ type Result struct {
 // FromOCPI flattens Locations/EVSEs/Connectors into canonical connectors and
 // indexes tariffs by id. cpoID is our stable slug for the operator.
 func FromOCPI(cpoID string, locations []ocpi.Location, tariffs []ocpi.Tariff) Result {
-	res := Result{Tariffs: make(map[string]model.Tariff, len(tariffs))}
-	for _, t := range tariffs {
-		res.Tariffs[t.ID] = normalizeTariff(t)
-	}
-
+	b := NewBuilder(cpoID, tariffs)
 	for _, loc := range locations {
-		for _, evse := range loc.EVSEs {
-			lat, lon := coords(loc, evse)
-			for _, con := range evse.Connectors {
-				res.Connectors = append(res.Connectors, model.Connector{
-					CPOID:       cpoID,
-					EVSEUID:     evse.UID,
-					ConnectorID: con.ID,
-					Lat:         lat,
-					Lon:         lon,
-					PowerKW:     connectorPowerKW(con),
-					PlugType:    con.Standard,
-					CurrentType: currentType(con.PowerType),
-					Name:        loc.Name,
-					Address:     address(loc),
-					PostalCode:  loc.PostalCode,
-					City:        loc.City,
-					EVSEStatus:  evse.Status,
-					TariffID:    publishedTariff(con, res.Tariffs),
-				})
-			}
+		b.Add(loc)
+	}
+	return b.Result
+}
+
+// Builder is FromOCPI for locations that arrive one at a time.
+type Builder struct {
+	Result
+	cpoID string
+	adHoc map[string]bool // ids of the tariffs published as ad-hoc
+}
+
+// NewBuilder indexes the tariffs; add the locations with Add.
+func NewBuilder(cpoID string, tariffs []ocpi.Tariff) *Builder {
+	b := &Builder{cpoID: cpoID, adHoc: map[string]bool{}}
+	b.Tariffs = make(map[string]model.Tariff, len(tariffs))
+	for _, t := range tariffs {
+		b.Tariffs[t.ID] = normalizeTariff(t)
+		if t.Type == ocpi.TariffAdHoc {
+			b.adHoc[t.ID] = true
 		}
 	}
-	return res
+	return b
+}
+
+// Add appends the location's connectors to the result.
+func (b *Builder) Add(loc ocpi.Location) {
+	for _, evse := range loc.EVSEs {
+		lat, lon := coords(loc, evse)
+		for _, con := range evse.Connectors {
+			b.Connectors = append(b.Connectors, model.Connector{
+				CPOID:       b.cpoID,
+				EVSEUID:     evse.UID,
+				ConnectorID: con.ID,
+				Lat:         lat,
+				Lon:         lon,
+				PowerKW:     connectorPowerKW(con),
+				PlugType:    con.Standard,
+				CurrentType: currentType(con.PowerType),
+				Name:        loc.Name,
+				Address:     address(loc),
+				PostalCode:  loc.PostalCode,
+				City:        loc.City,
+				EVSEStatus:  evse.Status,
+				TariffID:    publishedTariff(con, b.Tariffs, b.adHoc),
+			})
+		}
+	}
 }
 
 // publishedTariff picks the connector's tariff: the first of its tariff ids
-// that the feed publishes. A connector may list several, and the first can be
+// that the feed publishes as an ad-hoc tariff, else the first it publishes at
+// all. A connector may list its operator's regular (subscriber) price next to
+// the ad-hoc one, and we show what a driver without a contract pays. A connector may list several, and the first can be
 // one the publisher no longer serves — eParking (FI) keeps expired tariffs at
 // the head of the list, which Fintraffic leaves out of /tariffs — while a later
 // id is current. Falls back to the first id, so an unresolvable reference is
 // handled as before.
-func publishedTariff(con ocpi.Connector, tariffs map[string]model.Tariff) string {
+func publishedTariff(con ocpi.Connector, tariffs map[string]model.Tariff, adHoc map[string]bool) string {
 	if con.TariffID != "" {
 		return con.TariffID
+	}
+	for _, id := range con.TariffIDs {
+		if adHoc[id] {
+			return id
+		}
 	}
 	for _, id := range con.TariffIDs {
 		if _, ok := tariffs[id]; ok {
@@ -91,6 +119,7 @@ func normalizeTariff(t ocpi.Tariff) model.Tariff {
 				MinPower: r.MinPower, MaxPower: r.MaxPower,
 				MinDuration: r.MinDuration, MaxDuration: r.MaxDuration,
 				DayOfWeek:              r.DayOfWeek,
+				Reservation:            r.Reservation,
 				MinVehicleSoC:          r.MinVehicleSoC,
 				MinCongestionThreshold: r.MinCongestionThreshold,
 			}

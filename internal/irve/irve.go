@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/appmire/charging/internal/httperr"
 	"github.com/appmire/charging/internal/model"
 )
 
@@ -81,7 +82,7 @@ func Fetch(ctx context.Context, cpoID, url, token string) ([]model.Connector, ma
 	req.Header.Set("Accept", "application/geo+json, application/json")
 	resp, err := (&http.Client{Timeout: 180 * time.Second}).Do(req)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, httperr.Redact(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -302,7 +303,7 @@ func FetchDynamic(ctx context.Context, url, token string) (map[string]string, er
 	req.Header.Set("Accept", "*/*")
 	resp, err := (&http.Client{Timeout: 180 * time.Second}).Do(req)
 	if err != nil {
-		return nil, err
+		return nil, httperr.Redact(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

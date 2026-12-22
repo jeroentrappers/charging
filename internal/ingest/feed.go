@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -18,6 +19,7 @@ import (
 	"github.com/appmire/charging/internal/econtrol"
 	"github.com/appmire/charging/internal/eipa"
 	"github.com/appmire/charging/internal/fintraffic"
+	"github.com/appmire/charging/internal/httperr"
 	"github.com/appmire/charging/internal/irve"
 	"github.com/appmire/charging/internal/model"
 	"github.com/appmire/charging/internal/monta"
@@ -28,11 +30,18 @@ import (
 	"github.com/appmire/charging/internal/source"
 )
 
+// errPartialSnapshot is wrapped by the error a feed's Full returns TOGETHER with
+// its data when that data is good but incomplete: some requests of a crawl kept
+// failing. It may be stored, but a charger or price missing from it may just be
+// behind a failed request, so absence proves nothing.
+var errPartialSnapshot = errors.New("partial snapshot")
+
 // feed abstracts a data source so the engine treats OCPI and DATEX II uniformly.
 type feed interface {
 	// Availability returns connectors with current status (light path).
 	Availability(ctx context.Context) ([]model.Connector, error)
-	// Full returns connectors plus the tariffs needed for price history.
+	// Full returns connectors plus the tariffs needed for price history. With an
+	// error wrapping errPartialSnapshot the data is valid but incomplete.
 	Full(ctx context.Context) ([]model.Connector, map[string]model.Tariff, error)
 }
 
@@ -227,13 +236,13 @@ func (f afirPairFeed) load(ctx context.Context) ([]model.Connector, map[string]m
 		return nil, nil, err
 	}
 	if f.statusURL != "" {
-		statusXML, serr := fetchBearerXML(ctx, f.statusURL, f.token)
-		if serr != nil {
-			return nil, nil, fmt.Errorf("afir status %s: %w", f.cpoID, serr)
-		}
-		st, perr := datex.ParseAFIRStatus(statusXML)
-		if perr != nil {
-			return nil, nil, fmt.Errorf("parse afir status: %w", perr)
+		var st map[string]datex.AFIRStatus
+		err := fetchBearerXML(ctx, f.statusURL, f.token, func(r io.Reader) (err error) {
+			st, err = datex.ReadAFIRStatus(r)
+			return err
+		})
+		if err != nil {
+			return nil, nil, fmt.Errorf("afir status %s: %w", f.cpoID, err)
 		}
 		for i := range conns {
 			s, ok := st[conns[i].EVSEUID]
@@ -313,27 +322,28 @@ func (f afirPairFeed) refreshStatic(ctx context.Context) {
 
 // fetchStatic downloads and parses the table and caches it.
 func (f afirPairFeed) fetchStatic(ctx context.Context) (afirStaticEntry, error) {
-	staticXML, err := fetchBearerXML(ctx, f.staticURL, f.token)
+	e := afirStaticEntry{}
+	err := fetchBearerXML(ctx, f.staticURL, f.token, func(r io.Reader) (err error) {
+		e.conns, e.tariffs, err = datex.ReadAFIRStatic(f.cpoID, r)
+		return err
+	})
 	if err != nil {
 		return afirStaticEntry{}, fmt.Errorf("afir static %s: %w", f.cpoID, err)
 	}
-	conns, tariffs, err := datex.ParseAFIRStatic(f.cpoID, staticXML)
-	if err != nil {
-		return afirStaticEntry{}, fmt.Errorf("parse afir static: %w", err)
-	}
-	e := afirStaticEntry{fetched: time.Now(), conns: conns, tariffs: tariffs}
+	e.fetched = time.Now()
 	afirStaticMu.Lock()
 	afirStaticCache[f.staticURL] = e
 	afirStaticMu.Unlock()
 	return e, nil
 }
 
-// fetchBearerXML GETs a DATEX II feed with Bearer auth. Generous timeout: NAP
-// feeds are large and can be generated on demand.
-func fetchBearerXML(ctx context.Context, feedURL, token string) ([]byte, error) {
+// fetchBearerXML GETs a DATEX II feed with Bearer auth and has read parse the
+// body as it arrives. Generous timeout: NAP feeds are large and can be generated
+// on demand.
+func fetchBearerXML(ctx context.Context, feedURL, token string, read func(io.Reader) error) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, feedURL, nil)
 	if err != nil {
-		return nil, err
+		return httperr.Redact(err)
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -341,22 +351,19 @@ func fetchBearerXML(ctx context.Context, feedURL, token string) ([]byte, error) 
 	req.Header.Set("Accept", "application/xml")
 	resp, err := (&http.Client{Timeout: 300 * time.Second}).Do(req)
 	if err != nil {
-		return nil, err
+		return httperr.Redact(err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 512<<20))
-	if err != nil {
-		return nil, err
-	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("http %d", resp.StatusCode)
+		return fmt.Errorf("http %d", resp.StatusCode)
 	}
-	return body, nil
+	return httperr.Redact(read(io.LimitReader(resp.Body, 512<<20)))
 }
 
 // ---- Static OCPI JSON files (e.g. Road) ----
 // base hosts {base}/locations.json and (optionally) {base}/tariffs.json, each a
-// bare OCPI array. Tariffs are best-effort: if absent, locations still ingest.
+// bare OCPI array. A publisher without a tariffs file still gets its locations
+// ingested (see fetchTariffFile).
 
 type fileFeed struct {
 	cpoID string
@@ -371,25 +378,45 @@ func (f fileFeed) urls() (locations, tariffs string) {
 
 func (f fileFeed) Availability(ctx context.Context) ([]model.Connector, error) {
 	locURL, _ := f.urls()
-	locs, err := ocpi.FetchArray[ocpi.Location](ctx, locURL, f.token)
-	if err != nil {
-		return nil, err
-	}
-	return normalize.FromOCPI(f.cpoID, locs, nil).Connectors, nil
+	r, err := streamLocations(ctx, f.cpoID, locURL, f.token, nil)
+	return r.Connectors, err
 }
 
 func (f fileFeed) Full(ctx context.Context) ([]model.Connector, map[string]model.Tariff, error) {
 	locURL, tarURL := f.urls()
-	locs, err := ocpi.FetchArray[ocpi.Location](ctx, locURL, f.token)
+	tars, err := fetchTariffFile(ctx, f.cpoID, tarURL, f.token)
 	if err != nil {
 		return nil, nil, err
 	}
-	tars, terr := ocpi.FetchArray[ocpi.Tariff](ctx, tarURL, f.token) // best-effort
-	if terr != nil {
-		tars = nil
+	r, err := streamLocations(ctx, f.cpoID, locURL, f.token, tars)
+	return r.Connectors, r.Tariffs, err
+}
+
+// streamLocations normalizes a static locations file as it arrives.
+func streamLocations(ctx context.Context, cpoID, locURL, token string, tars []ocpi.Tariff) (normalize.Result, error) {
+	b := normalize.NewBuilder(cpoID, tars)
+	if err := ocpi.StreamArray(ctx, locURL, token, b.Add); err != nil {
+		return normalize.Result{}, fmt.Errorf("locations: %w", err)
 	}
-	r := normalize.FromOCPI(f.cpoID, locs, tars)
-	return r.Connectors, r.Tariffs, nil
+	return b.Result, nil
+}
+
+// fetchTariffFile reads a static tariffs file. A publisher that has none (404 or
+// 410) simply publishes no prices. Any other failure fails the price pass: going
+// on without prices would leave every one unconfirmed, and rewrite every priced
+// charger now and again once the file is back.
+func fetchTariffFile(ctx context.Context, cpoID, tarURL, token string) ([]ocpi.Tariff, error) {
+	tars, err := ocpi.FetchArray[ocpi.Tariff](ctx, tarURL, token)
+	if err == nil {
+		return tars, nil
+	}
+	var se *ocpi.StatusError
+	if errors.As(err, &se) && (se.Code == http.StatusNotFound || se.Code == http.StatusGone) {
+		slog.Warn("no tariffs file, ingesting locations only", "cpo", cpoID, "err", err)
+		return nil, nil
+	}
+	slog.Error("tariffs file failed, not running a price pass without prices", "cpo", cpoID, "err", err)
+	return nil, fmt.Errorf("tariffs: %w", err)
 }
 
 // ---- Location-only feeds (DE BNetzA CSV, FR IRVE GeoJSON) ----
@@ -438,25 +465,18 @@ type gzFileFeed struct {
 }
 
 func (f gzFileFeed) Availability(ctx context.Context) ([]model.Connector, error) {
-	locs, err := ocpi.FetchArray[ocpi.Location](ctx, f.locURL, f.token)
-	if err != nil {
-		return nil, err
-	}
-	return normalize.FromOCPI(f.cpoID, locs, nil).Connectors, nil
+	r, err := streamLocations(ctx, f.cpoID, f.locURL, f.token, nil)
+	return r.Connectors, err
 }
 
 func (f gzFileFeed) Full(ctx context.Context) ([]model.Connector, map[string]model.Tariff, error) {
-	locs, err := ocpi.FetchArray[ocpi.Location](ctx, f.locURL, f.token)
+	tarURL := strings.Replace(f.locURL, "locations", "tariffs", 1)
+	tars, err := fetchTariffFile(ctx, f.cpoID, tarURL, f.token)
 	if err != nil {
 		return nil, nil, err
 	}
-	tarURL := strings.Replace(f.locURL, "locations", "tariffs", 1)
-	tars, terr := ocpi.FetchArray[ocpi.Tariff](ctx, tarURL, f.token) // best-effort
-	if terr != nil {
-		tars = nil
-	}
-	r := normalize.FromOCPI(f.cpoID, locs, tars)
-	return r.Connectors, r.Tariffs, nil
+	r, err := streamLocations(ctx, f.cpoID, f.locURL, f.token, tars)
+	return r.Connectors, r.Tariffs, err
 }
 
 // ---- Monta Public API (open list + authed per-EVSE status) ----
@@ -567,6 +587,7 @@ func (f irveFeed) load(ctx context.Context, fresh, dynamicRequired bool) ([]mode
 		if dynamicRequired {
 			return nil, fmt.Errorf("irve dynamic %s: %w", f.cpoID, err)
 		}
+		slog.Warn("irve dynamic file failed, pass continues without statuses", "cpo", f.cpoID, "err", err)
 		return conns, nil
 	}
 	for i := range conns {
@@ -703,6 +724,10 @@ type econtrolTreeEntry struct {
 func (f econtrolFeed) Availability(ctx context.Context) ([]model.Connector, error) {
 	if !econtrol.CanSearch(f.country) {
 		conns, _, err := f.load(ctx, false)
+		if errors.Is(err, errPartialSnapshot) {
+			slog.Warn("econtrol availability incomplete", "cpo", f.cpoID, "err", err)
+			err = nil // each status read stands on its own
+		}
 		return conns, err
 	}
 	key := f.client.Base + "|" + f.country
@@ -764,15 +789,19 @@ func (f econtrolFeed) Full(ctx context.Context) ([]model.Connector, map[string]m
 }
 
 // load walks the register: the full pass, and availability for countries that
-// search cannot tile.
+// search cannot tile. A crawl with a few failed requests returns its data with
+// an errPartialSnapshot.
 func (f econtrolFeed) load(ctx context.Context, fresh bool) ([]model.Connector, map[string]model.Tariff, error) {
-	stations, err := f.stations(ctx, fresh)
-	if err != nil {
-		return nil, nil, fmt.Errorf("econtrol stations %s: %w", f.cpoID, err)
+	stations, serr := f.stations(ctx, fresh)
+	if serr != nil && !errors.Is(serr, econtrol.ErrPartial) {
+		return nil, nil, fmt.Errorf("econtrol stations %s: %w", f.cpoID, serr)
 	}
-	conns, tariffs, err := f.client.Points(ctx, f.cpoID, f.country, stations)
-	if err != nil {
-		return nil, nil, fmt.Errorf("econtrol points %s: %w", f.cpoID, err)
+	conns, tariffs, perr := f.client.Points(ctx, f.cpoID, f.country, stations)
+	if perr != nil && !errors.Is(perr, econtrol.ErrPartial) {
+		return nil, nil, fmt.Errorf("econtrol points %s: %w", f.cpoID, perr)
+	}
+	if err := errors.Join(serr, perr); err != nil {
+		return conns, tariffs, fmt.Errorf("econtrol %s: %w: %w", f.cpoID, errPartialSnapshot, err)
 	}
 	return conns, tariffs, nil
 }
@@ -785,7 +814,7 @@ func (f econtrolFeed) stations(ctx context.Context, fresh bool) ([]econtrol.Stat
 	if fresh || !ok || time.Since(e.fetched) > econtrolTreeTTL {
 		stations, err := f.client.Stations(ctx, f.country)
 		if err != nil {
-			return nil, err
+			return stations, err // an incomplete tree is used once, not cached
 		}
 		e = econtrolTreeEntry{fetched: time.Now(), stations: stations}
 		econtrolTreeMu.Lock()

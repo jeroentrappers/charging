@@ -67,6 +67,9 @@ type Restrictions struct {
 	MinDuration *int     `json:"min_duration,omitempty"`
 	MaxDuration *int     `json:"max_duration,omitempty"`
 	DayOfWeek   []string `json:"day_of_week,omitempty"`
+	// Reservation (RESERVATION | RESERVATION_EXPIRES) marks an element that
+	// prices reserving the charger; it never applies to a charging session.
+	Reservation string `json:"reservation,omitempty"`
 	// Tesla extensions to OCPI 2.2.1, carried so the CONGESTION_TIME fee can
 	// be shown with its conditions: minimum battery state of charge (%) and
 	// minimum site occupancy (%). Pricing ignores them.

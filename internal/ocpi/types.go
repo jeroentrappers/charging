@@ -108,8 +108,12 @@ func (c Connector) Tariff() string {
 
 // ---- Tariffs module ----
 
+// TariffAdHoc is the Tariff.Type of the price for a driver without a contract.
+const TariffAdHoc = "AD_HOC_PAYMENT"
+
 type Tariff struct {
 	ID          string          `json:"id"`
+	Type        string          `json:"type,omitempty"` // 2.2.1, see TariffAdHoc; "" when not stated
 	Currency    string          `json:"currency"`
 	Elements    []TariffElement `json:"elements"`
 	LastUpdated time.Time       `json:"last_updated"`
@@ -146,6 +150,9 @@ type TariffRestrictions struct {
 	MinDuration *int     `json:"min_duration,omitempty"` // seconds
 	MaxDuration *int     `json:"max_duration,omitempty"`
 	DayOfWeek   []string `json:"day_of_week,omitempty"`
+	// Reservation (RESERVATION | RESERVATION_EXPIRES) marks an element that
+	// prices reserving the charger; it never applies to a charging session.
+	Reservation string `json:"reservation,omitempty"`
 	// Not in OCPI 2.2.1: Tesla scopes its CONGESTION_TIME fee to a minimum
 	// battery state of charge (%) and a minimum site occupancy (%).
 	MinVehicleSoC          *float64 `json:"min_vehicle_soc,omitempty"`

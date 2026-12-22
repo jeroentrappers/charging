@@ -1,0 +1,1645 @@
+{
+ "description": [
+  "Shared test vectors for the tariff evaluators (internal/pricing and web/src/pricing.ts).",
+  "tariff: as stored in tariff_version.price_components. TIME prices are per hour; durations in seconds; after_minutes in minutes.",
+  "session: kwh billed; power (kW) for power restrictions; avg_power (kW) for the duration, 0 = use power; at = local start time, also used for start_date/end_date.",
+  "expected: session cost in the tariff's currency, rounded to 4 decimals; null = no price.",
+  "TIME is billed piecewise: the session is split at every min_duration/max_duration bound and each piece takes the first matching element with a TIME component; time before after_minutes is free.",
+  "ENERGY and FLAT take the first matching element; min_duration/max_duration there test the total session length.",
+  "Time of day and weekday are tested at the session start. Reservation elements never apply.",
+  "start_date is inclusive, end_date exclusive. If dates leave no applicable component at all, dates are ignored."
+ ],
+ "vectors": [
+  {
+   "name": "energy only",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.5,
+        "step_size": 1
+       }
+      ]
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 27.5
+  },
+  {
+   "name": "energy, session fee and time",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.5,
+        "step_size": 1
+       },
+       {
+        "type": "FLAT",
+        "price": 1,
+        "step_size": 1
+       },
+       {
+        "type": "TIME",
+        "price": 2,
+        "step_size": 60
+       }
+      ]
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 38.5
+  },
+  {
+   "name": "parking time is not part of a charging session",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.5,
+        "step_size": 1
+       },
+       {
+        "type": "PARKING_TIME",
+        "price": 6,
+        "step_size": 60
+       }
+      ]
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 27.5
+  },
+  {
+   "name": "only parking time: no price",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "PARKING_TIME",
+        "price": 6,
+        "step_size": 60
+       }
+      ]
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": null
+  },
+  {
+   "name": "no elements: no price",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": []
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": null
+  },
+  {
+   "name": "avg_power sets the duration, power does not",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "TIME",
+        "price": 6,
+        "step_size": 60
+       }
+      ]
+     }
+    ]
+   },
+   "session": {
+    "kwh": 50,
+    "power": 150,
+    "avg_power": 100,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 3
+  },
+  {
+   "name": "grace: only the time past after_minutes is billed",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.5,
+        "step_size": 1
+       },
+       {
+        "type": "TIME",
+        "price": 6,
+        "step_size": 60,
+        "after_minutes": 240
+       }
+      ]
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 33.5
+  },
+  {
+   "name": "grace longer than the session costs nothing",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.5,
+        "step_size": 1
+       },
+       {
+        "type": "TIME",
+        "price": 6,
+        "step_size": 60,
+        "after_minutes": 360
+       }
+      ]
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 27.5
+  },
+  {
+   "name": "min_duration: only the time past the bound is billed",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.5,
+        "step_size": 1
+       }
+      ]
+     },
+     {
+      "price_components": [
+       {
+        "type": "TIME",
+        "price": 6,
+        "step_size": 60
+       }
+      ],
+      "restrictions": {
+       "min_duration": 14400
+      }
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 33.5
+  },
+  {
+   "name": "min_duration longer than the session: fee does not apply",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.5,
+        "step_size": 1
+       }
+      ]
+     },
+     {
+      "price_components": [
+       {
+        "type": "TIME",
+        "price": 6,
+        "step_size": 60
+       }
+      ],
+      "restrictions": {
+       "min_duration": 21600
+      }
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 27.5
+  },
+  {
+   "name": "min_duration equal to the session length costs nothing",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.5,
+        "step_size": 1
+       }
+      ]
+     },
+     {
+      "price_components": [
+       {
+        "type": "TIME",
+        "price": 6,
+        "step_size": 60
+       }
+      ],
+      "restrictions": {
+       "min_duration": 18000
+      }
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 27.5
+  },
+  {
+   "name": "tiers listed long first: 2 h at 1, 2 h at 3, 1 h at 6",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "TIME",
+        "price": 6,
+        "step_size": 60
+       }
+      ],
+      "restrictions": {
+       "min_duration": 14400
+      }
+     },
+     {
+      "price_components": [
+       {
+        "type": "TIME",
+        "price": 3,
+        "step_size": 60
+       }
+      ],
+      "restrictions": {
+       "min_duration": 7200
+      }
+     },
+     {
+      "price_components": [
+       {
+        "type": "TIME",
+        "price": 1,
+        "step_size": 60
+       }
+      ]
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 14
+  },
+  {
+   "name": "unrestricted time element listed first covers the whole session",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "TIME",
+        "price": 1,
+        "step_size": 60
+       }
+      ]
+     },
+     {
+      "price_components": [
+       {
+        "type": "TIME",
+        "price": 6,
+        "step_size": 60
+       }
+      ],
+      "restrictions": {
+       "min_duration": 14400
+      }
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 5
+  },
+  {
+   "name": "max_duration: first 2 h free, then the general rate",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "TIME",
+        "price": 0,
+        "step_size": 60
+       }
+      ],
+      "restrictions": {
+       "max_duration": 7200
+      }
+     },
+     {
+      "price_components": [
+       {
+        "type": "TIME",
+        "price": 3,
+        "step_size": 60
+       }
+      ]
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 9
+  },
+  {
+   "name": "max_duration without a follow-up rate bills only the part before it",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.5,
+        "step_size": 1
+       }
+      ]
+     },
+     {
+      "price_components": [
+       {
+        "type": "TIME",
+        "price": 3,
+        "step_size": 60
+       }
+      ],
+      "restrictions": {
+       "max_duration": 7200
+      }
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 33.5
+  },
+  {
+   "name": "min_duration and max_duration window",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.5,
+        "step_size": 1
+       }
+      ]
+     },
+     {
+      "price_components": [
+       {
+        "type": "TIME",
+        "price": 4,
+        "step_size": 60
+       }
+      ],
+      "restrictions": {
+       "min_duration": 3600,
+       "max_duration": 10800
+      }
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 35.5
+  },
+  {
+   "name": "after_minutes inside a min_duration tier counts from the session start",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.5,
+        "step_size": 1
+       }
+      ]
+     },
+     {
+      "price_components": [
+       {
+        "type": "TIME",
+        "price": 6,
+        "step_size": 60,
+        "after_minutes": 270
+       }
+      ],
+      "restrictions": {
+       "min_duration": 14400
+      }
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 30.5
+  },
+  {
+   "name": "a graced component still claims its segment",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "TIME",
+        "price": 6,
+        "step_size": 60,
+        "after_minutes": 240
+       }
+      ]
+     },
+     {
+      "price_components": [
+       {
+        "type": "TIME",
+        "price": 1,
+        "step_size": 60
+       }
+      ]
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 6
+  },
+  {
+   "name": "energy with min_duration tests the session length: long session",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.8,
+        "step_size": 1
+       }
+      ],
+      "restrictions": {
+       "min_duration": 14400
+      }
+     },
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.5,
+        "step_size": 1
+       }
+      ]
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 44
+  },
+  {
+   "name": "energy with min_duration tests the session length: short session",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.8,
+        "step_size": 1
+       }
+      ],
+      "restrictions": {
+       "min_duration": 14400
+      }
+     },
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.5,
+        "step_size": 1
+       }
+      ]
+     }
+    ]
+   },
+   "session": {
+    "kwh": 22,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 11
+  },
+  {
+   "name": "session fee with max_duration, session too long",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.5,
+        "step_size": 1
+       }
+      ]
+     },
+     {
+      "price_components": [
+       {
+        "type": "FLAT",
+        "price": 2,
+        "step_size": 1
+       }
+      ],
+      "restrictions": {
+       "max_duration": 10800
+      }
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 27.5
+  },
+  {
+   "name": "expired element is skipped",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.1,
+        "step_size": 1
+       }
+      ],
+      "restrictions": {
+       "end_date": "2026-02-01"
+      }
+     },
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.5,
+        "step_size": 1
+       }
+      ]
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 27.5
+  },
+  {
+   "name": "future element is skipped",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.1,
+        "step_size": 1
+       }
+      ],
+      "restrictions": {
+       "start_date": "2026-07-01"
+      }
+     },
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.5,
+        "step_size": 1
+       }
+      ]
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 27.5
+  },
+  {
+   "name": "start_date is inclusive",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.1,
+        "step_size": 1
+       }
+      ],
+      "restrictions": {
+       "start_date": "2026-06-03"
+      }
+     },
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.5,
+        "step_size": 1
+       }
+      ]
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 5.5
+  },
+  {
+   "name": "end_date is exclusive",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.1,
+        "step_size": 1
+       }
+      ],
+      "restrictions": {
+       "end_date": "2026-06-03"
+      }
+     },
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.5,
+        "step_size": 1
+       }
+      ]
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 27.5
+  },
+  {
+   "name": "day before end_date still applies",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.1,
+        "step_size": 1
+       }
+      ],
+      "restrictions": {
+       "end_date": "2026-06-04"
+      }
+     },
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.5,
+        "step_size": 1
+       }
+      ]
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 5.5
+  },
+  {
+   "name": "every element expired: dates are ignored",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.4,
+        "step_size": 1
+       }
+      ],
+      "restrictions": {
+       "end_date": "2026-02-01"
+      }
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 22
+  },
+  {
+   "name": "dates are not ignored while any dimension still applies",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.4,
+        "step_size": 1
+       }
+      ],
+      "restrictions": {
+       "end_date": "2026-02-01"
+      }
+     },
+     {
+      "price_components": [
+       {
+        "type": "FLAT",
+        "price": 2,
+        "step_size": 1
+       }
+      ]
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 2
+  },
+  {
+   "name": "expired time tier is skipped",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.5,
+        "step_size": 1
+       }
+      ]
+     },
+     {
+      "price_components": [
+       {
+        "type": "TIME",
+        "price": 9,
+        "step_size": 60
+       }
+      ],
+      "restrictions": {
+       "min_duration": 14400,
+       "end_date": "2026-01-01"
+      }
+     },
+     {
+      "price_components": [
+       {
+        "type": "TIME",
+        "price": 6,
+        "step_size": 60
+       }
+      ],
+      "restrictions": {
+       "min_duration": 14400
+      }
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 33.5
+  },
+  {
+   "name": "reservation element is skipped",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "FLAT",
+        "price": 5,
+        "step_size": 1
+       },
+       {
+        "type": "TIME",
+        "price": 4,
+        "step_size": 60
+       }
+      ],
+      "restrictions": {
+       "reservation": "RESERVATION"
+      }
+     },
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.5,
+        "step_size": 1
+       }
+      ]
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 27.5
+  },
+  {
+   "name": "reservation expiry element is skipped",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "FLAT",
+        "price": 5,
+        "step_size": 1
+       }
+      ],
+      "restrictions": {
+       "reservation": "RESERVATION_EXPIRES"
+      }
+     },
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.5,
+        "step_size": 1
+       }
+      ]
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 27.5
+  },
+  {
+   "name": "only a reservation element: no price",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "FLAT",
+        "price": 5,
+        "step_size": 1
+       }
+      ],
+      "restrictions": {
+       "reservation": "RESERVATION"
+      }
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": null
+  },
+  {
+   "name": "overnight window: before midnight",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.3,
+        "step_size": 1
+       }
+      ],
+      "restrictions": {
+       "start_time": "22:00",
+       "end_time": "06:00"
+      }
+     },
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.5,
+        "step_size": 1
+       }
+      ]
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T23:30:00"
+   },
+   "expected": 16.5
+  },
+  {
+   "name": "overnight window: after midnight",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.3,
+        "step_size": 1
+       }
+      ],
+      "restrictions": {
+       "start_time": "22:00",
+       "end_time": "06:00"
+      }
+     },
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.5,
+        "step_size": 1
+       }
+      ]
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-04T05:59:00"
+   },
+   "expected": 16.5
+  },
+  {
+   "name": "overnight window: end is exclusive",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.3,
+        "step_size": 1
+       }
+      ],
+      "restrictions": {
+       "start_time": "22:00",
+       "end_time": "06:00"
+      }
+     },
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.5,
+        "step_size": 1
+       }
+      ]
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-04T06:00:00"
+   },
+   "expected": 27.5
+  },
+  {
+   "name": "overnight window: daytime",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.3,
+        "step_size": 1
+       }
+      ],
+      "restrictions": {
+       "start_time": "22:00",
+       "end_time": "06:00"
+      }
+     },
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.5,
+        "step_size": 1
+       }
+      ]
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 27.5
+  },
+  {
+   "name": "daytime window with midnight end",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.6,
+        "step_size": 1
+       }
+      ],
+      "restrictions": {
+       "start_time": "08:00",
+       "end_time": "00:00"
+      }
+     },
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.5,
+        "step_size": 1
+       }
+      ]
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T23:59:00"
+   },
+   "expected": 33
+  },
+  {
+   "name": "weekday matches (a Wednesday)",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.4,
+        "step_size": 1
+       }
+      ],
+      "restrictions": {
+       "day_of_week": [
+        "WEDNESDAY"
+       ]
+      }
+     },
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.5,
+        "step_size": 1
+       }
+      ]
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 22
+  },
+  {
+   "name": "weekday does not match",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.4,
+        "step_size": 1
+       }
+      ],
+      "restrictions": {
+       "day_of_week": [
+        "SATURDAY",
+        "SUNDAY"
+       ]
+      }
+     },
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.5,
+        "step_size": 1
+       }
+      ]
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 27.5
+  },
+  {
+   "name": "time of day and duration combined",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.5,
+        "step_size": 1
+       }
+      ]
+     },
+     {
+      "price_components": [
+       {
+        "type": "TIME",
+        "price": 6,
+        "step_size": 60
+       }
+      ],
+      "restrictions": {
+       "start_time": "08:00",
+       "end_time": "20:00",
+       "min_duration": 14400
+      }
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 33.5
+  },
+  {
+   "name": "max_power matches",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.4,
+        "step_size": 1
+       }
+      ],
+      "restrictions": {
+       "max_power": 22
+      }
+     },
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.7,
+        "step_size": 1
+       }
+      ],
+      "restrictions": {
+       "min_power": 22.1
+      }
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 22
+  },
+  {
+   "name": "min_power matches",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.4,
+        "step_size": 1
+       }
+      ],
+      "restrictions": {
+       "max_power": 22
+      }
+     },
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.7,
+        "step_size": 1
+       }
+      ],
+      "restrictions": {
+       "min_power": 22.1
+      }
+     }
+    ]
+   },
+   "session": {
+    "kwh": 50,
+    "power": 150,
+    "avg_power": 100,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 35
+  },
+  {
+   "name": "power limit excludes the only element: no price",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.7,
+        "step_size": 1
+       }
+      ],
+      "restrictions": {
+       "min_power": 50
+      }
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": null
+  },
+  {
+   "name": "max_kwh compares with the whole session",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.4,
+        "step_size": 1
+       }
+      ],
+      "restrictions": {
+       "max_kwh": 30
+      }
+     },
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.6,
+        "step_size": 1
+       }
+      ]
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 33
+  },
+  {
+   "name": "min_kwh compares with the whole session",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.4,
+        "step_size": 1
+       }
+      ],
+      "restrictions": {
+       "min_kwh": 30
+      }
+     },
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.6,
+        "step_size": 1
+       }
+      ]
+     }
+    ]
+   },
+   "session": {
+    "kwh": 55,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 22
+  },
+  {
+   "name": "time-only tariff without a known duration has no price",
+   "tariff": {
+    "currency": "EUR",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "TIME",
+        "price": 6,
+        "step_size": 60
+       }
+      ]
+     }
+    ]
+   },
+   "session": {
+    "kwh": 30,
+    "power": 0,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": null
+  }
+ ]
+}

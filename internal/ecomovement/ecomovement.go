@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/appmire/charging/internal/datex"
+	"github.com/appmire/charging/internal/httperr"
 	"github.com/appmire/charging/internal/model"
 )
 
@@ -64,8 +65,9 @@ func Fetch(ctx context.Context, cpoID, base, token string) ([]model.Connector, m
 		if err != nil {
 			return nil, nil, fmt.Errorf("ecomovement parse page %d: %w", page, err)
 		}
-		if len(doc.Connectors) == 0 {
-			break // past the last page
+		if doc.Sites == 0 {
+			next = "" // past the last page
+			break
 		}
 		pc, pu := pageConnectors(cpoID, doc, tariffs)
 		conns = append(conns, pc...)
@@ -76,6 +78,9 @@ func Fetch(ctx context.Context, cpoID, base, token string) ([]model.Connector, m
 		} else {
 			next = pageURL(base, (page+1)*pageSize)
 		}
+	}
+	if next != "" {
+		return nil, nil, fmt.Errorf("ecomovement: more than %d pages", maxPages)
 	}
 	return collapseDuplicates(conns, updated, tariffSupport(conns)), tariffs, nil
 }
@@ -261,7 +266,7 @@ func get(ctx context.Context, client *http.Client, pageURL, token string) ([]byt
 	req.Header.Set("Accept", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, "", err
+		return nil, "", httperr.Redact(err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 512<<20))

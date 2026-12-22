@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/appmire/charging/internal/httperr"
 )
 
 // Credentials is the OCPI credentials object exchanged during the registration
@@ -134,7 +136,7 @@ func sendJSON(ctx context.Context, hc *http.Client, method, url, auth string, bo
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return err
+		return httperr.Redact(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // fakeAPI serves a tiny SFOE API: two locations, one net tariff, and a status
@@ -84,6 +85,7 @@ func TestFeed(t *testing.T) {
 	if s, ok := by["9eea1e84"]; !ok || s != "UNKNOWN" {
 		t.Errorf("unreported EVSE = %q (present=%v); want UNKNOWN, not the stale master-data status", s, ok)
 	}
+	bootstrapFrom := bootstrapFrom.Format(time.RFC3339)
 	if api.dateFroms[0] != bootstrapFrom {
 		t.Errorf("cold start date_from = %q; want %q", api.dateFroms[0], bootstrapFrom)
 	}

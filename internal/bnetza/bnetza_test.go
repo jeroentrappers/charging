@@ -148,3 +148,16 @@ func TestParse_NoConnectorsIsError(t *testing.T) {
 		t.Fatal("expected an error when no connectors are parsed")
 	}
 }
+
+// A renamed id column would put every station on one charger id, with a normal
+// row count: it must fail the pass.
+func TestParse_MissingColumnIsAnError(t *testing.T) {
+	const row = "\nA;50,1;8,1;111;Typ 2\n"
+	if _, _, err := Parse("de", []byte("Betreiber;Breitengrad;Längengrad;Ladeeinrichtungs ID;Steckertypen1"+row)); err == nil {
+		t.Error("want an error for the renamed id column")
+	}
+	conns, _, err := Parse("de", []byte("Betreiber;Breitengrad;Längengrad;Ladeeinrichtungs-ID;Steckertypen1"+row+"B;51,1;9,1;;Typ 2\n"))
+	if err != nil || len(conns) != 1 || conns[0].EVSEUID != "111" {
+		t.Errorf("conns = %+v, err = %v; want only the station with an id", conns, err)
+	}
+}

@@ -86,6 +86,11 @@ func get(ctx context.Context, client *http.Client, url string) ([]byte, error) {
 	return body, nil
 }
 
+// requiredColumns must be in the header. A renamed column reads as empty in
+// every row: without the id, for one, the whole register collapses onto a single
+// charger, and since the row count stays normal every real one would be retired.
+var requiredColumns = []string{"Breitengrad", "Längengrad", "Ladeeinrichtungs-ID", "Steckertypen1"}
+
 // Parse maps the Ladesäulenregister CSV to canonical connectors. The CSV is
 // decoded to UTF-8, the preamble is trimmed, then the remaining records are
 // read with a semicolon delimiter. No tariffs exist in this source, so the
@@ -112,6 +117,11 @@ func Parse(cpoID string, data []byte) ([]model.Connector, map[string]model.Tarif
 		return nil, nil, fmt.Errorf("read header: %w", err)
 	}
 	idx := indexHeader(header)
+	for _, col := range requiredColumns {
+		if _, ok := idx[col]; !ok {
+			return nil, nil, fmt.Errorf("bnetza: column %q missing (header: %v)", col, header)
+		}
+	}
 
 	tariffs := map[string]model.Tariff{}
 	var conns []model.Connector
@@ -137,6 +147,9 @@ func Parse(cpoID string, data []byte) ([]model.Connector, map[string]model.Tarif
 			display = field(rec, idx, "Standortbezeichnung")
 		}
 		stationID := field(rec, idx, "Ladeeinrichtungs-ID")
+		if stationID == "" {
+			continue // without an id it would share one charger row with every other such station
+		}
 		einrichtungKW, _ := parseFloat(field(rec, idx, "Nennleistung Ladeeinrichtung [kW]"))
 
 		addr := buildAddress(rec, idx)

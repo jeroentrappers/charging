@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/appmire/charging/internal/httperr"
 )
 
 // Client talks to a single CPO's OCPI sender interface (2.1.1 or 2.2.1).
@@ -155,6 +157,9 @@ func fetchAll[T any](ctx context.Context, c *Client, module string) ([]T, error)
 		// limit (Tesla serves 50 for limit=100), so a short page only means
 		// "done" when no total is advertised.
 		if len(page) == 0 {
+			if offset < total {
+				return nil, ShortListError(module, offset, total)
+			}
 			break
 		}
 		if total >= 0 {
@@ -166,6 +171,14 @@ func fetchAll[T any](ctx context.Context, c *Client, module string) ([]T, error)
 		}
 	}
 	return out, nil
+}
+
+// ShortListError reports a paged list that ended before the server's own
+// X-Total-Count. Taking the part that did arrive for the whole list would retire
+// every charger that is missing from it. It wraps io.ErrUnexpectedEOF, which the
+// ingest engine retries.
+func ShortListError(module string, got, total int) error {
+	return fmt.Errorf("%s: empty page after %d of %d records: %w", module, got, total, io.ErrUnexpectedEOF)
 }
 
 func fetchPage[T any](ctx context.Context, c *Client, module string, offset, limit int) ([]T, int, error) {
@@ -183,8 +196,8 @@ func fetchPage[T any](ctx context.Context, c *Client, module string, offset, lim
 		return nil, 0, err
 	}
 
-	var env Envelope[T]
-	if err := json.Unmarshal(body, &env); err != nil {
+	env, err := Unmarshal[Envelope[T]](body)
+	if err != nil {
 		return nil, 0, fmt.Errorf("decode envelope: %w", err)
 	}
 	if env.StatusCode != 0 && env.StatusCode != StatusSuccess {
@@ -244,7 +257,7 @@ func (c *Client) do(ctx context.Context, urlStr string) ([]byte, http.Header, bo
 
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return nil, nil, true, err // network errors are retryable
+		return nil, nil, true, httperr.Redact(err) // network errors are retryable
 	}
 	defer resp.Body.Close()
 

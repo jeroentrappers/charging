@@ -133,3 +133,23 @@ func TestParseRejectsGarbage(t *testing.T) {
 }
 
 func closeTo(a, b float64) bool { return a-b < 1e-3 && b-a < 1e-3 }
+
+// The retry delay also holds while no rates were ever fetched; otherwise every
+// foreign-currency connector of a pass waits for its own failing request.
+func TestCacheBacksOffBeforeTheFirstSuccess(t *testing.T) {
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	c := &Cache{URL: srv.URL}
+	for i := 0; i < 20; i++ {
+		if _, ok := c.ToEUR(context.Background(), 1, "PLN"); ok {
+			t.Fatal("converted without rates")
+		}
+	}
+	if hits != 1 {
+		t.Errorf("%d fetches for 20 conversions, want 1", hits)
+	}
+}

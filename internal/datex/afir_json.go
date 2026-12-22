@@ -21,6 +21,7 @@ package datex
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"math"
 	"strings"
 	"time"
@@ -58,6 +59,7 @@ type AFIRDoc struct {
 	Connectors []model.Connector       // table only; CPOID left EMPTY (caller sets it)
 	Tariffs    map[string]model.Tariff // table only; keyed by energyRate idG (== each connector's TariffID)
 	Statuses   []AFIRStatusUpdate      // status only
+	Sites      int                     // sites listed by the table, usable or not
 	// EVSEIDs maps a refill-point idG to the roaming (eMI3) EVSE id published
 	// on its externalIdentifier, when there is one. Callers whose publisher
 	// keys refill points by an internal id (Eco-Movement) can re-key connectors
@@ -405,7 +407,8 @@ type jafirContainer struct {
 
 // ParseAFIRJSON decodes one Mobilithek AFIR JSON message. Handles both envelope
 // shapes and an object- or array-valued payload. A payload carrying no known
-// aegi* publication (e.g. the synthetic test push) yields Kind="". Never panics.
+// aegi* publication (e.g. the synthetic test push) yields Kind=""; one that does
+// not decode is an error. Never panics.
 func ParseAFIRJSON(data []byte) (*AFIRDoc, error) {
 	var c jafirContainer
 	if err := json.Unmarshal(data, &c); err != nil {
@@ -440,7 +443,12 @@ func ParseAFIRJSON(data []byte) (*AFIRDoc, error) {
 	for _, e := range elems {
 		var p jafirPayload
 		if err := json.Unmarshal(e, &p); err != nil {
-			continue // skip a malformed element, keep the rest
+			if bytes.Contains(e, []byte("aegiEnergyInfrastructure")) {
+				// One wrongly typed field in a publication we do read. Skipping it
+				// would pass an empty or partial document off as a complete one.
+				return nil, fmt.Errorf("decode afir json publication: %w", err)
+			}
+			continue // not an energy publication: nothing we would read
 		}
 		// A document may carry both publications; build each. Table first, so
 		// Kind reports "table" for a combined document.
@@ -459,6 +467,7 @@ func jafirBuildTable(doc *AFIRDoc, pub *jafirTablePublication) {
 	doc.Creator = AFIRCreator{Country: pub.PublicationCreator.Country, NationalIdentifier: pub.PublicationCreator.NationalIdentifier}
 
 	for _, tbl := range pub.Table {
+		doc.Sites += len(tbl.Site)
 		rateIdx := jafirRateIndex(tbl)
 		for _, site := range tbl.Site {
 			for _, st := range site.Station {
@@ -681,7 +690,7 @@ func jafirBuildTariff(doc *AFIRDoc, rates []jafirEnergyRate, scope string) strin
 func jafirPriceComponents(prices []jafirEnergyPrice, country string) []model.PriceComponent {
 	var out []model.PriceComponent
 	for _, ep := range prices {
-		v := jafirGrossPrice(ep, country)
+		v := grossPrice(ep.Value, ep.TaxIncluded, ep.TaxRate, country)
 		switch ep.PriceType.Value {
 		case "pricePerKWh":
 			out = append(out, model.PriceComponent{Type: "ENERGY", Price: v})
@@ -777,29 +786,28 @@ func jafirEVSEID(cp jafirChargingPoint) string {
 	return ""
 }
 
-// jafirGrossPrice converts a published price into what a driver actually pays.
+// grossPrice converts a published price into what a driver actually pays.
 // AFIR states the tax per price: taxIncluded=false means the value is net, with
 // taxRate alongside. Publishers disagree on that rate's unit — Eco-Movement's
 // Belgian feed mixes 21 and 0.21 for the same 21% VAT — so a rate above 1 is
 // read as a percentage and anything at or below it as a fraction.
-func jafirGrossPrice(ep jafirEnergyPrice, country string) float64 {
-	if ep.TaxIncluded == nil || *ep.TaxIncluded {
-		return ep.Value
+func grossPrice(value float64, taxIncluded *bool, rate float64, country string) float64 {
+	if taxIncluded == nil || *taxIncluded {
+		return value
 	}
-	rate := ep.TaxRate
 	if rate <= 0 {
 		// Explicitly net but no rate given (Ladenetz): a driver pays the
 		// country's standard VAT on top, so add it rather than show the net
 		// figure as the price.
 		rate = standardVAT[strings.ToUpper(country)]
 		if rate <= 0 {
-			return ep.Value
+			return value
 		}
 	}
 	if rate > 1 {
 		rate /= 100
 	}
-	return jafirRound4(ep.Value * (1 + rate))
+	return jafirRound4(value * (1 + rate))
 }
 
 // standardVAT is each country's standard VAT rate in percent, for prices a

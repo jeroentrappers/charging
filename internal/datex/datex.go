@@ -15,9 +15,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/appmire/charging/internal/httperr"
 	"github.com/appmire/charging/internal/model"
 )
 
@@ -113,12 +115,10 @@ type station struct {
 }
 
 type refillPoint struct {
-	ID            string  `xml:"id,attr"`
-	ExternalID    string  `xml:"externalIdentifier"`
-	Name          string  `xml:"name>values>value"`
-	ConnectorType string  `xml:"connector>connectorType"`
-	ChargingMode  string  `xml:"connector>chargingMode"`     // mode3AC3p (AC), mode4 (DC), ...
-	MaxPowerW     float64 `xml:"connector>maxPowerAtSocket"` // watts
+	ID         string          `xml:"id,attr"`
+	ExternalID string          `xml:"externalIdentifier"`
+	Name       string          `xml:"name>values>value"`
+	Connectors []xmlConnectorW `xml:"connector"`
 }
 
 // uid picks the most stable identifier for a refill point. externalIdentifier
@@ -141,7 +141,7 @@ func (rp refillPoint) uid() string {
 func Fetch(ctx context.Context, cpoID, url, token string) ([]model.Connector, map[string]model.Tariff, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, httperr.Redact(err)
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -152,7 +152,7 @@ func Fetch(ctx context.Context, cpoID, url, token string) ([]model.Connector, ma
 	// still honors the caller's ctx; this is just an upper bound.
 	resp, err := (&http.Client{Timeout: 300 * time.Second}).Do(req)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, httperr.Redact(err) // the URL may carry ?token=
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 512<<20))
@@ -178,21 +178,23 @@ func Parse(cpoID string, data []byte) ([]model.Connector, map[string]model.Tarif
 	for _, s := range pub.Sites {
 		for _, st := range s.Stations {
 			for _, rp := range st.RefillPoints {
-				conns = append(conns, model.Connector{
-					CPOID:       cpoID,
-					EVSEUID:     rp.uid(),
-					ConnectorID: "1",
-					Lat:         s.lat(),
-					Lon:         s.lon(),
-					PowerKW:     round1(rp.MaxPowerW / 1000),
-					PlugType:    rp.ConnectorType,
-					CurrentType: currentType(rp.ChargingMode),
-					Name:        name(s),
-					Address:     address(s),
-					PostalCode:  s.postcode(),
-					City:        s.city(),
-					EVSEStatus:  "", // not in this DATEX profile
-				})
+				for i, c := range orOne(rp.Connectors) {
+					conns = append(conns, model.Connector{
+						CPOID:       cpoID,
+						EVSEUID:     rp.uid(),
+						ConnectorID: strconv.Itoa(i + 1),
+						Lat:         s.lat(),
+						Lon:         s.lon(),
+						PowerKW:     round1(c.MaxPowerW / 1000),
+						PlugType:    c.ConnectorType,
+						CurrentType: currentType(c.ChargingMode),
+						Name:        name(s),
+						Address:     address(s),
+						PostalCode:  s.postcode(),
+						City:        s.city(),
+						EVSEStatus:  "", // not in this DATEX profile
+					})
+				}
 			}
 		}
 	}

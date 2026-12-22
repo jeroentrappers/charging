@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/appmire/charging/internal/datex"
+	"github.com/appmire/charging/internal/httperr"
 )
 
 // The register's DATEX II status publication carries the live status of every
@@ -35,19 +36,15 @@ func (c *Client) DatexStatuses(ctx context.Context) (map[string]string, error) {
 	req.Header.Set("Accept", "application/xml")
 	resp, err := (&http.Client{}).Do(req)
 	if err != nil {
-		return nil, err
+		return nil, httperr.Redact(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("datex status: http %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<30))
+	pub, err := datex.ReadAFIRStatus(io.LimitReader(resp.Body, 1<<30))
 	if err != nil {
 		return nil, fmt.Errorf("datex status: %w", err)
-	}
-	pub, err := datex.ParseAFIRStatus(body)
-	if err != nil {
-		return nil, err
 	}
 	out := make(map[string]string, len(pub))
 	for id, st := range pub {

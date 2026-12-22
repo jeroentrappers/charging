@@ -154,6 +154,7 @@ type restrictions struct {
 	MinDuration *int     `json:"minDuration"` // seconds
 	MaxDuration *int     `json:"maxDuration"`
 	DayOfWeek   []string `json:"dayOfWeek"`
+	Reservation string   `json:"reservation"`
 }
 
 // ---- fetching ----
@@ -177,8 +178,8 @@ func (c *Client) locations(ctx context.Context) ([]locationFeature, time.Time, e
 	var out []locationFeature
 	var mod time.Time
 	err := c.pages(ctx, "/locations", func(b []byte) (string, error) {
-		var r locationsResponse
-		if err := json.Unmarshal(b, &r); err != nil {
+		r, err := ocpi.Unmarshal[locationsResponse](b)
+		if err != nil {
 			return "", err
 		}
 		out = append(out, r.Features...)
@@ -210,8 +211,8 @@ func (c *Client) statuses(ctx context.Context) (map[string]string, error) {
 func (c *Client) tariffs(ctx context.Context) ([]tariff, error) {
 	var out []tariff
 	err := c.pages(ctx, "/tariffs", func(b []byte) (string, error) {
-		var r tariffsResponse
-		if err := json.Unmarshal(b, &r); err != nil {
+		r, err := ocpi.Unmarshal[tariffsResponse](b)
+		if err != nil {
 			return "", err
 		}
 		out = append(out, r.Tariffs...)
@@ -364,6 +365,7 @@ func toOCPITariff(t tariff) ocpi.Tariff {
 	gross := strings.EqualFold(t.TaxIncluded, "NO")
 	out := ocpi.Tariff{
 		ID:          t.ID,
+		Type:        t.Type,
 		Currency:    t.Currency,
 		LastUpdated: t.LastUpdated,
 		Elements:    make([]ocpi.TariffElement, 0, len(t.Elements)),
@@ -388,7 +390,7 @@ func toOCPITariff(t tariff) ocpi.Tariff {
 				MinKWh: r.MinKWh, MaxKWh: r.MaxKWh,
 				MinPower: r.MinPower, MaxPower: r.MaxPower,
 				MinDuration: r.MinDuration, MaxDuration: r.MaxDuration,
-				DayOfWeek: r.DayOfWeek,
+				DayOfWeek: r.DayOfWeek, Reservation: r.Reservation,
 			}
 		}
 		out.Elements = append(out.Elements, oel)
