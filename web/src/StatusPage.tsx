@@ -56,12 +56,53 @@ function sortValue(s: SourceHealth, k: SortKey): string | number {
   }
 }
 
+const SORT_KEYS = new Set<SortKey>(['source', 'type', 'mode', 'poll', 'country', 'chargers', 'priced', 'avail', 'status', 'price'])
+type Sort = { key: SortKey; dir: 1 | -1 } | null
+
+// The filter and sort live in the query string (/status?q=tesla&sort=-priced)
+// so a filtered view can be shared as a link. A leading "-" means descending.
+function readQuery(search: string): { q: string; sort: Sort } {
+  const p = new URLSearchParams(search)
+  const raw = p.get('sort') ?? ''
+  const key = raw.replace(/^-/, '') as SortKey
+  return {
+    q: p.get('q') ?? '',
+    sort: SORT_KEYS.has(key) ? { key, dir: raw.startsWith('-') ? -1 : 1 } : null,
+  }
+}
+function writeQuery(q: string, sort: Sort): string {
+  const p = new URLSearchParams()
+  if (q.trim()) p.set('q', q.trim())
+  if (sort) p.set('sort', (sort.dir === -1 ? '-' : '') + sort.key)
+  const s = p.toString()
+  return s ? `?${s}` : ''
+}
+
 export function StatusPage() {
   const { t } = useTranslation()
   const [data, setData] = useState<StatusResponse | null>(null)
   const [err, setErr] = useState(false)
-  const [q, setQ] = useState('')
-  const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 } | null>(null)
+  const [initial] = useState(() => readQuery(window.location.search))
+  const [q, setQ] = useState(initial.q)
+  const [sort, setSort] = useState<Sort>(initial.sort)
+
+  // Mirror filter + sort into the address bar (replace, not push: typing should
+  // not fill the history), and follow back/forward between status URLs.
+  useEffect(() => {
+    if (window.location.pathname !== '/status') return
+    const search = writeQuery(q, sort)
+    if (search !== window.location.search) window.history.replaceState(null, '', '/status' + search)
+  }, [q, sort])
+  useEffect(() => {
+    const onPop = () => {
+      if (window.location.pathname !== '/status') return
+      const next = readQuery(window.location.search)
+      setQ(next.q)
+      setSort(next.sort)
+    }
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
+  }, [])
 
   useEffect(() => {
     let alive = true
