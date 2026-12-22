@@ -44,6 +44,14 @@ server {
         # key, so bursty broker deliveries are never throttled.
         limit_req zone=charging_api burst=20 nodelay;
         limit_req_status 429;
+        # The API answers in plain JSON (a search is ~200 KB, 12% of that zipped).
+        # The bulk files under /api/export/ arrive compressed and are left alone.
+        gzip on;
+        gzip_proxied any;
+        gzip_vary on;
+        gzip_min_length 1024;
+        gzip_comp_level 5;
+        gzip_types application/json application/problem+json application/yaml;
         proxy_pass http://127.0.0.1:{{ api_loopback_port }}/;
         proxy_set_header Host              $host;
         proxy_set_header X-Real-IP         $remote_addr;
@@ -62,6 +70,7 @@ server {
 
     listen [::]:443 ssl;
     listen 443 ssl;
+    http2 on;
     ssl_certificate /etc/letsencrypt/live/{{ charging_domain }}/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/{{ charging_domain }}/privkey.pem;
     include /etc/letsencrypt/options-ssl-nginx.conf;
@@ -116,6 +125,14 @@ server {
     location /api/ {
         limit_req zone=charging_api burst=20 nodelay;
         limit_req_status 429;
+        # The API answers in plain JSON (a search is ~200 KB, 12% of that zipped).
+        # The bulk files under /api/export/ arrive compressed and are left alone.
+        gzip on;
+        gzip_proxied any;
+        gzip_vary on;
+        gzip_min_length 1024;
+        gzip_comp_level 5;
+        gzip_types application/json application/problem+json application/yaml;
         proxy_pass http://127.0.0.1:{{ api_loopback_port }}/;
         proxy_set_header Host              $host;
         proxy_set_header X-Real-IP         $remote_addr;
