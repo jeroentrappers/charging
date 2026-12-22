@@ -159,23 +159,30 @@ function FocusOn({ to, nonce }: { to: [number, number] | null; nonce: number }) 
 // on load.
 function Viewport({ onChange }: { onChange: (lat: number, lon: number, radiusM: number, zoom: number) => void }) {
   const trackTimer = useRef<number | undefined>(undefined)
-  const map = useMapEvents({
-    moveend: () => {
+  const latest = useRef(onChange)
+  latest.current = onChange
+  const map = useMap()
+  // Subscribed once, not per render: useMapEvents detaches changed handlers before
+  // the effects of a render run, and lost the move that RecenterOnNonce makes in
+  // one of them. The URL then kept naming the area the page opened on.
+  useEffect(() => {
+    const emit = () => {
+      const c = map.getCenter()
+      const r = c.distanceTo(map.getBounds().getNorthEast())
+      latest.current(c.lat, c.lng, Math.min(Math.round(r), 50000), map.getZoom())
+    }
+    const onMoveEnd = () => {
       emit()
       // Debounce so a pan/zoom gesture records one map_move, not a burst.
       window.clearTimeout(trackTimer.current)
       trackTimer.current = window.setTimeout(() => track('map_move', { zoom: map.getZoom() }), 1200)
-    },
-  })
-  function emit() {
-    const c = map.getCenter()
-    const r = c.distanceTo(map.getBounds().getNorthEast())
-    onChange(c.lat, c.lng, Math.min(Math.round(r), 50000), map.getZoom())
-  }
-  useEffect(() => {
+    }
+    map.on('moveend', onMoveEnd)
     emit()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+    return () => {
+      map.off('moveend', onMoveEnd)
+    }
+  }, [map])
   return null
 }
 
