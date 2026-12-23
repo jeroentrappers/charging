@@ -275,6 +275,9 @@
     "aggregator": "aggregiert"
   },
   "trip": {
+    "needOrigin": "wähle einen Startpunkt, um die Route zu sehen",
+    "share": "teilen",
+    "copied": "Link kopiert",
     "addOrigin": "Startpunkt…",
     "origin": "Startpunkt",
     "changeOrigin": "Startpunkt ändern",

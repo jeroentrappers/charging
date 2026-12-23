@@ -126,6 +126,7 @@ button { font: inherit; cursor: pointer; }
   .topctrls .trip-results { top: 100%; left: 14px; right: 14px; min-width: 0; }
 }
 /* Trip stats fold into the list heading subtitle. */
+.sheet-head button.link { border: 0; background: transparent; padding: 0; font: inherit; color: var(--green); text-decoration: underline; cursor: pointer; }
 .sheet-head .ok { color: var(--green); font-weight: 600; }
 .sheet-head .warn { color: var(--amber); font-weight: 600; }
 .dest-pin { position: absolute; transform: translate(-50%, -100%); font-size: 22px; line-height: 1; filter: drop-shadow(0 1px 2px rgba(0,0,0,0.4)); }

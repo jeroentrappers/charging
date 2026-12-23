@@ -275,6 +275,9 @@
     "aggregator": "geaggregeerd"
   },
   "trip": {
+    "needOrigin": "kies een vertrekpunt om de route te zien",
+    "share": "delen",
+    "copied": "link gekopieerd",
     "addOrigin": "Vertrekpunt…",
     "origin": "Vertrekpunt",
     "changeOrigin": "Vertrekpunt wijzigen",

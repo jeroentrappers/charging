@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from 'rea
 import { useTranslation } from 'react-i18next'
 import { FindPage } from './FindPage'
 import { API_BASE, loadFXRates, track, type Charger } from './api'
-import { buildPath, parseUrl, type NavState } from './url'
+import { buildPath, parseUrl, type NavState, type Trip } from './url'
 import { useSettings } from './settings'
 import { useTheme } from './theme'
 import { ProfileBar, SettingsPanel, FilterBar, type Filters } from './ui'
@@ -33,8 +33,10 @@ export default function App() {
   const tab = route.tab
   useEffect(() => {
     const onPop = () => {
-      setRoute(parseUrl(window.location.pathname))
+      const next = parseUrl(window.location.pathname)
+      setRoute(next)
       setRouteNonce((n) => n + 1)
+      applyTrip.current(next)
     }
     window.addEventListener('popstate', onPop)
     return () => window.removeEventListener('popstate', onPop)
@@ -66,11 +68,11 @@ export default function App() {
     setRoute(next)
   }
   const setTab = (next: 'find' | 'insights' | 'status' | 'chargers') =>
-    navigate({ tab: next, center: route.center }, true) // keep the map centre; drop any open charger
-  const onCenter = (center: { lat: number; lon: number; zoom: number }) => navigate({ tab: 'find', center }, false)
+    navigate({ tab: next, center: route.center, trip }, true) // keep the map centre; drop any open charger
+  const onCenter = (center: { lat: number; lon: number; zoom: number }) => navigate({ tab: 'find', center, trip }, false)
   const onOpenCharger = (c: Charger) =>
     navigate({ tab: 'find', center: route.center, chargerId: c.id, chargerSlug: c.name || c.cpo_id }, true)
-  const onCloseCharger = () => navigate({ tab: 'find', center: route.center }, true)
+  const onCloseCharger = () => navigate({ tab: 'find', center: route.center, trip }, true)
 
   const [settings, patchSettings] = useSettings()
   // Debounced session-profile change event (the price slider): one event per
@@ -102,14 +104,46 @@ export default function App() {
   const [followGeo, setFollowGeo] = useState(route.center == null)
   // A starting point the visitor chose (searched, or tapped on the map); it wins
   // over the live location until they ask to be located.
-  const [origin, setOrigin] = useState<Origin | null>(null)
+  const [origin, setOrigin] = useState<Origin | null>(route.trip?.from ?? null)
   const originRef = useRef(origin)
   originRef.current = origin
   const [originNonce, setOriginNonce] = useState(0) // bumps on a searched origin -> recenter
   const [originEdit, setOriginEdit] = useState(false)
   const [atOwnLocation, setAtOwnLocation] = useState(false) // the list is searched around `located`
   const [originLabel, setOriginLabel] = useState('') // readable address of the starting point
-  const [tripTo, setTripTo] = useState<Place | null>(null) // corridor destination (shown in the header)
+  const [tripTo, setTripTo] = useState<Place | null>(route.trip?.to ?? null) // corridor destination (shown in the header)
+  // The trip as it goes in the address bar. A trip from the live location leaves
+  // the start out: a shared link must not tell where the visitor is.
+  const trip: Trip | undefined = tripTo
+    ? {
+        from: origin ? { lat: origin.lat, lon: origin.lon, label: origin.label ?? '' } : undefined,
+        to: { lat: tripTo.lat, lon: tripTo.lon, label: shortPlace(tripTo.label) },
+      }
+    : undefined
+  const tripPath = trip ? buildPath({ tab: 'find', trip }) : ''
+  // Setting, changing or clearing a trip is a step in the history. An open charger
+  // keeps the address until it is closed.
+  const lastTripPath = useRef(tripPath)
+  useEffect(() => {
+    if (tripPath === lastTripPath.current) return
+    lastTripPath.current = tripPath
+    if (route.tab === 'find' && route.chargerId == null) navigate({ tab: 'find', center: route.center, trip }, true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tripPath])
+  // Back/forward to a trip restores it; to a plain map view clears it. A charger
+  // or another tab says nothing about the trip.
+  const applyTrip = useRef<(s: NavState) => void>(() => {})
+  applyTrip.current = (s) => {
+    if (s.trip) {
+      setTripTo(s.trip.to)
+      setOrigin(s.trip.from ?? null)
+      setOriginEdit(false)
+      lastTripPath.current = buildPath({ tab: 'find', trip: s.trip })
+    } else if (s.tab === 'find' && s.chargerId == null) {
+      setTripTo(null)
+      lastTripPath.current = ''
+    }
+  }
   const watchId = useRef<number | null>(null)
   const bestAccuracy = useRef<number>(Infinity) // smallest accuracy radius seen this locate cycle
 
@@ -254,7 +288,7 @@ export default function App() {
             )}
             {tripTo ? (
               <span className="chip dest-chip">
-                <span className="dest-name">🏁 {shortPlace(tripTo.label)}</span>
+                <span className="dest-name">🏁 {shortPlace(tripTo.label) || `${tripTo.lat.toFixed(4)}, ${tripTo.lon.toFixed(4)}`}</span>
                 <button className="dest-x" onClick={() => setTripTo(null)} aria-label={t('trip.clear')}>✕</button>
               </span>
             ) : (
@@ -315,6 +349,7 @@ export default function App() {
           settings={settings}
           filters={filters}
           tripTo={tripTo}
+          tripPath={tripPath}
           onSetTrip={setTripTo}
           onClearTrip={() => setTripTo(null)}
         />

@@ -52,6 +52,7 @@ export function FindPage(props: {
   settings: Settings // car + charging profile + detour weighting
   filters: Filters
   tripTo: Place | null // corridor destination (lifted to App so it shows in the header)
+  tripPath: string // address of the trip, to share it
   onSetTrip: (p: Place) => void
   onClearTrip: () => void
 }) {
@@ -102,6 +103,8 @@ export function FindPage(props: {
   const manualOrigin: [number, number] | null = props.manualOrigin ? [props.manualOrigin.lat, props.manualOrigin.lon] : null
   const origin: [number, number] = manualOrigin ?? located ?? area
   const hasFix = manualOrigin != null || located != null
+  // A destination without a known start is not a route yet.
+  const corridor = tripTo != null && hasFix
   const accuracyM = manualOrigin == null && located != null ? props.accuracy : null
   const ownLocation = manualOrigin == null && located != null
   const { onOwnLocation } = props
@@ -126,7 +129,7 @@ export function FindPage(props: {
       setError(false)
       const f = props.filters
       try {
-        if (tripTo) {
+        if (tripTo && corridor) {
           // Corridor search: chargers along the route from origin to destination.
           const r = await api.alongRoute({
             from_lat: oLat,
@@ -169,7 +172,7 @@ export function FindPage(props: {
       clearTimeout(handle)
       ctrl.abort()
     }
-  }, [oLat, oLon, radius, props.filters, tripTo])
+  }, [oLat, oLon, radius, props.filters, tripTo, corridor])
 
   // Exchange rates arrive after the first results; re-price when they do.
   const [fxReady, setFxReady] = useState(false)
@@ -343,7 +346,7 @@ export function FindPage(props: {
         <div className="sheet-head">
           <h2>{loading ? t('find.searching') : t('find.chargers', { count: chargers.length })}</h2>
           {tripTo ? (
-            <TripSummary route={route} settings={props.settings} />
+            <TripSummary route={route} settings={props.settings} needOrigin={!corridor} path={props.tripPath} />
           ) : (
             <span className="muted">{t('find.cheapestFirst')}</span>
           )}
@@ -417,8 +420,23 @@ export function FindPage(props: {
 // Trip summary in the list heading: when a destination is set (chosen from the
 // header search), shows trip distance/time and whether it fits the car's range.
 // The destination input + chip now live in the header (App), not here.
-function TripSummary({ route, settings }: { route: RouteGeometry | null; settings: Settings }) {
+function TripSummary({ route, settings, needOrigin, path }: { route: RouteGeometry | null; settings: Settings; needOrigin: boolean; path: string }) {
   const { t } = useTranslation()
+  const [copied, setCopied] = useState(false)
+  // An installed app has no address bar to copy from.
+  async function share() {
+    const url = window.location.origin + path
+    try {
+      if (navigator.share) await navigator.share({ url })
+      else {
+        await navigator.clipboard.writeText(url)
+        setCopied(true)
+        window.setTimeout(() => setCopied(false), 2000)
+      }
+    } catch {
+      /* closed the share sheet, or no clipboard access */
+    }
+  }
   const tripKm = route ? Math.round(route.distance_m / 1000) : null
   const tripMin = route ? Math.round(route.duration_s / 60) : null
   const { usableKWh, consumptionKWh100 } = settings.car
@@ -426,7 +444,7 @@ function TripSummary({ route, settings }: { route: RouteGeometry | null; setting
   const within = tripKm != null ? tripKm <= rangeKm : true
   return (
     <span className="muted">
-      {t('find.alongRoute')}
+      {t(needOrigin ? 'trip.needOrigin' : 'find.alongRoute')}
       {tripKm != null && (
         <>
           {' · '}
@@ -435,6 +453,8 @@ function TripSummary({ route, settings }: { route: RouteGeometry | null; setting
           <span className={within ? 'ok' : 'warn'}>{t('trip.range', { km: rangeKm })} {within ? '✓' : '⚠'}</span>
         </>
       )}
+      {' · '}
+      <button type="button" className="link" onClick={() => void share()}>{t(copied ? 'trip.copied' : 'trip.share')}</button>
     </span>
   )
 }
