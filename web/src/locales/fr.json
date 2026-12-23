@@ -43,9 +43,9 @@
   "geo": {
     "locate": "Me localiser",
     "locating": "Localisation…",
-    "notSupported": "Localisation non prise en charge — touchez la carte pour définir votre position",
-    "blocked": "Localisation bloquée — touchez la carte pour définir votre position",
-    "unavailable": "Localisation indisponible — touchez la carte pour définir votre position"
+    "notSupported": "Localisation non prise en charge — cherchez un point de départ ou touchez la carte",
+    "blocked": "Localisation bloquée — cherchez un point de départ ou touchez la carte",
+    "unavailable": "Localisation indisponible — cherchez un point de départ ou touchez la carte"
   },
   "session": {
     "charge": "Charge",
@@ -275,6 +275,9 @@
     "aggregator": "agrégé"
   },
   "trip": {
+    "addOrigin": "Point de départ…",
+    "origin": "Point de départ",
+    "changeOrigin": "Changer le point de départ",
     "addDestination": "Ajouter une destination…",
     "distance": "{{km}} km · {{min}} min",
     "range": "autonomie ~{{km}} km",

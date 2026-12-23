@@ -43,9 +43,9 @@
   "geo": {
     "locate": "Locate me",
     "locating": "Locating…",
-    "notSupported": "Location not supported — tap the map to set your spot",
-    "blocked": "Location blocked — tap the map to set your spot",
-    "unavailable": "Location unavailable — tap the map to set your spot"
+    "notSupported": "Location not supported — search a starting point or tap the map",
+    "blocked": "Location blocked — search a starting point or tap the map",
+    "unavailable": "Location unavailable — search a starting point or tap the map"
   },
   "session": {
     "charge": "Charge",
@@ -275,6 +275,9 @@
     "aggregator": "aggregated"
   },
   "trip": {
+    "addOrigin": "Starting point…",
+    "origin": "Starting point",
+    "changeOrigin": "Change starting point",
     "addDestination": "Add a destination…",
     "distance": "{{km}} km · {{min}} min",
     "range": "range ~{{km}} km",

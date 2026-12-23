@@ -19,6 +19,9 @@ const AdminAnalyticsPage = lazy(() => import('./AdminAnalyticsPage').then((m) =>
 // Default to Ghent until geolocation resolves (or is denied).
 const DEFAULT_CENTER: [number, number] = [51.0543, 3.725]
 
+// A chosen starting point; label is set when it was searched by name.
+interface Origin { lat: number; lon: number; label?: string }
+
 export default function App() {
   const { t } = useTranslation()
 
@@ -97,7 +100,15 @@ export default function App() {
   // there the automatic first fix only updates the pin.
   const deepLinked = useRef(route.center != null || route.chargerId != null)
   const [followGeo, setFollowGeo] = useState(route.center == null)
-  const [locLabel, setLocLabel] = useState('') // reverse-geocoded address of the current location
+  // A starting point the visitor chose (searched, or tapped on the map); it wins
+  // over the live location until they ask to be located.
+  const [origin, setOrigin] = useState<Origin | null>(null)
+  const originRef = useRef(origin)
+  originRef.current = origin
+  const [originNonce, setOriginNonce] = useState(0) // bumps on a searched origin -> recenter
+  const [originEdit, setOriginEdit] = useState(false)
+  const [atOwnLocation, setAtOwnLocation] = useState(false) // the list is searched around `located`
+  const [originLabel, setOriginLabel] = useState('') // readable address of the starting point
   const [tripTo, setTripTo] = useState<Place | null>(null) // corridor destination (shown in the header)
   const watchId = useRef<number | null>(null)
   const bestAccuracy = useRef<number>(Infinity) // smallest accuracy radius seen this locate cycle
@@ -136,7 +147,8 @@ export default function App() {
       (p) => {
         acceptFix(p)
         setGeoNote('')
-        if (explicit || !deepLinked.current) {
+        if (explicit || (!deepLinked.current && !originRef.current)) {
+          setOrigin(null)
           setFollowGeo(true)
           setGeoNonce((n) => n + 1)
         }
@@ -158,22 +170,30 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Reverse-geocode the current location to a readable address (debounced;
-  // located changes only when the fix improves, so this is low-volume).
+  function pickOrigin(p: Place) {
+    setOrigin({ lat: p.lat, lon: p.lon, label: shortPlace(p.label) })
+    setOriginNonce((n) => n + 1)
+    setOriginEdit(false)
+    setGeoNote('')
+  }
+
+  // Name the starting point: the searched place, else the address of the tapped
+  // point or live location (debounced; located changes only when the fix
+  // improves, so this is low-volume).
+  const own = atOwnLocation ? located : null
+  const [nameLat, nameLon] = origin ? [origin.lat, origin.lon] : (own ?? [null, null])
   useEffect(() => {
-    if (!located) {
-      setLocLabel('')
-      return
-    }
+    if (origin || nameLat == null) setOriginLabel(origin?.label ?? '') // a better fix keeps the old name meanwhile
+    if (origin?.label || nameLat == null || nameLon == null) return
     const ctrl = new AbortController()
     const h = setTimeout(() => {
-      reverseGeocode(located[0], located[1], ctrl.signal).then(setLocLabel).catch(() => {})
+      reverseGeocode(nameLat, nameLon, ctrl.signal).then(setOriginLabel).catch(() => {})
     }, 400)
     return () => {
       clearTimeout(h)
       ctrl.abort()
     }
-  }, [located?.[0], located?.[1]])
+  }, [origin?.label, nameLat, nameLon])
 
   // Esc closes the fly-out nav.
   useEffect(() => {
@@ -218,16 +238,27 @@ export default function App() {
             every screen size), so the bar stays a single compact row. */}
         {tab === 'find' && (
           <div className="topctrls">
-            <button className="chip loc-chip" onClick={() => locate(true)} title={t('geo.locate')}>
-              📍 {locLabel || t('geo.locate')}
-            </button>
+            <button className="chip" onClick={() => { setOriginEdit(false); locate(true) }} title={t('geo.locate')} aria-label={t('geo.locate')}>📍</button>
+            {originEdit || !(origin || own) ? (
+              <PlaceSearch
+                placeholder={t('trip.addOrigin')}
+                autoFocus={originEdit}
+                onEdit={() => setOriginEdit(true)}
+                onCancel={() => setOriginEdit(false)}
+                onSet={pickOrigin}
+              />
+            ) : (
+              <button className="chip loc-chip" onClick={() => setOriginEdit(true)} title={t('trip.changeOrigin')}>
+                {originLabel || t('trip.origin')}
+              </button>
+            )}
             {tripTo ? (
               <span className="chip dest-chip">
-                🏁 {shortPlace(tripTo.label)}
+                <span className="dest-name">🏁 {shortPlace(tripTo.label)}</span>
                 <button className="dest-x" onClick={() => setTripTo(null)} aria-label={t('trip.clear')}>✕</button>
               </span>
             ) : (
-              <DestinationSearch onSet={setTripTo} />
+              <PlaceSearch placeholder={t('trip.addDestination')} onSet={setTripTo} />
             )}
             {(() => {
               const n =
@@ -238,7 +269,7 @@ export default function App() {
                 (filters.includePrivate ? 1 : 0)
               return (
                 <button
-                  className={`chip ${n ? 'on' : ''}`}
+                  className={`chip filters-chip ${n ? 'on' : ''}`}
                   aria-expanded={filtersOpen}
                   onClick={() => setFiltersOpen((o) => !o)}
                 >
@@ -272,6 +303,10 @@ export default function App() {
           accuracy={accuracy}
           geoNonce={geoNonce}
           followGeo={followGeo}
+          manualOrigin={origin}
+          originNonce={originNonce}
+          onPickOrigin={(lat, lon) => { setOrigin({ lat, lon }); setOriginEdit(false); setGeoNote('') }}
+          onOwnLocation={setAtOwnLocation}
           route={route}
           routeNonce={routeNonce}
           onCenter={onCenter}
@@ -320,16 +355,23 @@ function FilterBarInline({ filters, setFilters, carPlugs }: { filters: Filters; 
   return <FilterBar f={filters} onChange={setFilters} carPlugs={carPlugs} />
 }
 
-// Destination search lives in the header now (next to the location chip), not in
-// the list sheet. Looks the place up on submit only: Nominatim's usage policy
-// forbids search-as-you-type. Picking a result sets the trip.
-function DestinationSearch({ onSet }: { onSet: (p: Place) => void }) {
+// Place search in the header, for the starting point and the destination. Looks
+// the place up on submit only: Nominatim's usage policy forbids
+// search-as-you-type. onCancel: left without picking anything.
+function PlaceSearch({ placeholder, autoFocus, onSet, onEdit, onCancel }: {
+  placeholder: string
+  autoFocus?: boolean
+  onSet: (p: Place) => void
+  onEdit?: () => void
+  onCancel?: () => void
+}) {
   const { t } = useTranslation()
   const [q, setQ] = useState('')
   const [results, setResults] = useState<Place[] | null>(null) // null = not searched yet
   const ctrl = useRef<AbortController | null>(null)
   useEffect(() => () => ctrl.current?.abort(), [])
   function edit(v: string) {
+    if (v) onEdit?.()
     ctrl.current?.abort()
     setQ(v)
     setResults(null)
@@ -347,14 +389,27 @@ function DestinationSearch({ onSet }: { onSet: (p: Place) => void }) {
       })
   }
   return (
-    <form className="dest-search" role="search" onSubmit={submit}>
+    <form
+      className="dest-search"
+      role="search"
+      onSubmit={submit}
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape') return
+        edit('')
+        onCancel?.()
+      }}
+      onBlur={(e) => {
+        if (!q && !e.currentTarget.contains(e.relatedTarget)) onCancel?.()
+      }}
+    >
       <input
         className="dest-input"
         value={q}
         onChange={(e) => edit(e.target.value)}
         enterKeyHint="search"
-        placeholder={t('trip.addDestination')}
-        aria-label={t('trip.addDestination')}
+        autoFocus={autoFocus}
+        placeholder={placeholder}
+        aria-label={placeholder}
       />
       <button type="submit" className="dest-go" disabled={q.trim().length < 3} aria-label={t('trip.search')}>🔍</button>
       {results?.length === 0 && <div className="trip-results trip-none" role="status">{t('trip.noResults')}</div>}

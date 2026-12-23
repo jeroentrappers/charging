@@ -43,9 +43,9 @@
   "geo": {
     "locate": "Standort",
     "locating": "Orte…",
-    "notSupported": "Standort nicht unterstützt – tippe auf die Karte, um deinen Punkt zu setzen",
-    "blocked": "Standort blockiert – tippe auf die Karte, um deinen Punkt zu setzen",
-    "unavailable": "Standort nicht verfügbar – tippe auf die Karte, um deinen Punkt zu setzen"
+    "notSupported": "Standort nicht unterstützt – suche einen Startpunkt oder tippe auf die Karte",
+    "blocked": "Standort blockiert – suche einen Startpunkt oder tippe auf die Karte",
+    "unavailable": "Standort nicht verfügbar – suche einen Startpunkt oder tippe auf die Karte"
   },
   "session": {
     "charge": "Laden",
@@ -275,6 +275,9 @@
     "aggregator": "aggregiert"
   },
   "trip": {
+    "addOrigin": "Startpunkt…",
+    "origin": "Startpunkt",
+    "changeOrigin": "Startpunkt ändern",
     "addDestination": "Ziel hinzufügen…",
     "distance": "{{km}} km · {{min}} Min",
     "range": "Reichweite ~{{km}} km",

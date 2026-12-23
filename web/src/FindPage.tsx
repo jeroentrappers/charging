@@ -39,6 +39,10 @@ export function FindPage(props: {
   located: [number, number] | null // live geolocation, or null if unavailable
   accuracy: number | null // GPS accuracy radius (m), for the geolocated pin
   geoNonce: number // bumps on each explicit "Locate me"
+  manualOrigin: { lat: number; lon: number } | null // starting point chosen by the visitor
+  originNonce: number // bumps when it was searched by name, to show it on the map
+  onPickOrigin: (lat: number, lon: number) => void
+  onOwnLocation: (v: boolean) => void // whether the search is around the live location
   followGeo: boolean // search around the live location, wherever the map is
   route: NavState // current URL (center + open charger)
   routeNonce: number // bumps on load + back/forward, to (re)apply the URL
@@ -53,7 +57,6 @@ export function FindPage(props: {
 }) {
   const { t } = useTranslation()
   const [vp, setVp] = useState<Viewport | null>(null)
-  const [manualOrigin, setManualOrigin] = useState<[number, number] | null>(null)
   const [raw, setRaw] = useState<Charger[]>([]) // geo candidates from the server
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(false)
@@ -80,25 +83,29 @@ export function FindPage(props: {
   // reopen one that was closed (or replaced) meanwhile.
   const detailSeq = useRef(0)
 
-  // "Locate me" re-follows geolocation: clear any manually-dropped pin.
-  const lastGeo = useRef(props.geoNonce)
+  // Show a starting point that was searched by name.
+  const lastOrigin = useRef(props.originNonce)
   useEffect(() => {
-    if (props.geoNonce !== lastGeo.current) {
-      lastGeo.current = props.geoNonce
-      setManualOrigin(null)
-    }
-  }, [props.geoNonce])
+    if (props.originNonce === lastOrigin.current || !props.manualOrigin) return
+    lastOrigin.current = props.originNonce
+    setView({ to: [props.manualOrigin.lat, props.manualOrigin.lon], zoom: 14 })
+    setViewNonce((n) => n + 1)
+  }, [props.originNonce, props.manualOrigin])
 
-  // The search origin: a manually-dropped pin wins, else live geolocation, else
+  // The search origin: a searched place or manually-dropped pin wins, else live geolocation, else
   // the area the page opened on. It stays put while the map is panned; "Search
   // this area" moves it.
   const routeCenter = props.route.center
   const fallback: [number, number] = routeCenter ? [routeCenter.lat, routeCenter.lon] : props.fallbackCenter
   const [area] = useState<[number, number]>(fallback)
   const located = props.located && (props.followGeo || distanceM(props.located, area) < NEAR_AREA_M) ? props.located : null
+  const manualOrigin: [number, number] | null = props.manualOrigin ? [props.manualOrigin.lat, props.manualOrigin.lon] : null
   const origin: [number, number] = manualOrigin ?? located ?? area
   const hasFix = manualOrigin != null || located != null
   const accuracyM = manualOrigin == null && located != null ? props.accuracy : null
+  const ownLocation = manualOrigin == null && located != null
+  const { onOwnLocation } = props
+  useEffect(() => onOwnLocation(ownLocation), [ownLocation, onOwnLocation])
   const oLat = origin[0]
   const oLon = origin[1]
   const radius = SEARCH_RADIUS_M
@@ -319,14 +326,14 @@ export function FindPage(props: {
         selectedId={selectedId}
         onSelect={select}
         onViewport={onViewport}
-        onPick={(lat, lon) => setManualOrigin([lat, lon])}
+        onPick={props.onPickOrigin}
         route={routeLine}
         dest={tripTo ? [tripTo.lat, tripTo.lon] : null}
         routeNonce={routeNonce}
       />
 
       {canSearchArea ? (
-        <button className="map-hint map-search" onClick={() => setManualOrigin([vp.lat, vp.lon])}>{t('find.searchArea')}</button>
+        <button className="map-hint map-search" onClick={() => props.onPickOrigin(vp.lat, vp.lon)}>{t('find.searchArea')}</button>
       ) : (
         !hasFix && <div className="map-hint">{t('find.tapHint')}</div>
       )}

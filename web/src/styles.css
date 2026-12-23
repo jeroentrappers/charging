@@ -64,7 +64,7 @@ button { font: inherit; cursor: pointer; }
   position: relative;
   display: flex; align-items: center; gap: 12px;
   padding: 7px 14px; background: var(--surface);
-  border-bottom: 1px solid var(--line); z-index: 20;
+  border-bottom: 1px solid var(--line); z-index: 700; /* over the map hint (600), under overlays (1000) */
 }
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; }
 .brand svg { width: 22px; height: 22px; }
@@ -105,12 +105,26 @@ button { font: inherit; cursor: pointer; }
 .price-via { display: block; font-size: 10px; font-weight: 700; color: var(--green); line-height: 1.2; }
 
 /* Trip / corridor mode */
-/* Destination search lives in the header now (next to the location chip). */
+/* Searches for the starting point and the destination, in the header. */
 .dest-search { position: relative; display: inline-block; }
 .dest-input { width: 200px; max-width: 46vw; border: 1px solid var(--line); border-radius: 999px; padding: 6px 12px; font: inherit; font-size: 13px; background: var(--surface); color: var(--ink); }
 .trip-results { list-style: none; margin: 4px 0 0; padding: 0; position: absolute; left: 0; right: auto; min-width: min(320px, 80vw); z-index: 30; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); max-height: 220px; overflow-y: auto; }
 .trip-results li button { display: block; width: 100%; text-align: left; border: 0; background: transparent; padding: 8px 12px; font-size: 13px; color: var(--ink); border-bottom: 1px solid var(--line); }
 .trip-results li:last-child button { border-bottom: 0; }
+/* Phones: menu and filters on the first row, starting point and destination side
+   by side on the second, with suggestions across the full width. */
+@media (max-width: 640px) {
+  .topbar { flex-wrap: wrap; gap: 6px 8px; }
+  .topctrls { display: contents; }
+  .topctrls::after { content: ''; order: 1; flex-basis: 100%; }
+  .topctrls > * { order: 2; }
+  .topctrls > .filters-chip { order: 0; margin-left: auto; }
+  .topctrls > .loc-chip, .topctrls > .dest-chip, .topctrls > .dest-search { flex: 1 1 0; min-width: 0; max-width: none; text-align: left; }
+  .topctrls .dest-search { position: static; display: flex; }
+  .topctrls .dest-input { flex: 1; width: 100%; min-width: 0; max-width: none; }
+  .topctrls .dest-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .topctrls .trip-results { top: 100%; left: 14px; right: 14px; min-width: 0; }
+}
 /* Trip stats fold into the list heading subtitle. */
 .sheet-head .ok { color: var(--green); font-weight: 600; }
 .sheet-head .warn { color: var(--amber); font-weight: 600; }
