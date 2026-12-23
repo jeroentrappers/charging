@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import { api, type Charger, type LiveStatus, type PricePoint, type ReportAgg, type ReportValue, type TariffComponent, type TariffElement, type TariffRestrictions } from './api'
+import { incomplete } from './tariff'
 import { AvailBadge, availOf, ago, eur, money, plugLabel, priceOf, sourceConfidence, REPORT_TYPES } from './ui'
 import { ErrorBoundary } from './ErrorBoundary'
 
@@ -317,6 +318,8 @@ export function ChargerDetail({ charger, onClose }: { charger: Charger; onClose:
           <div className="cell"><div className="k">{t('detail.plug')}</div><div className="v">{plugLabel(charger.plug_type)}</div></div>
           <div className="cell"><div className="k">{t('detail.distance')}</div><div className="v">{Math.round(charger.distance_m)} m</div></div>
         </div>
+
+        {incomplete(charger.price_components) && <p className="warn-note">{t('detail.priceIncomplete')}</p>}
 
         {/* Where the price came from + how fresh — so users can judge trust. */}
         {charger.price_updated_at && (

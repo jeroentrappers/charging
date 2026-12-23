@@ -262,6 +262,19 @@ export async function fetchAnalytics(token: string, days: number): Promise<Analy
   return res.json() as Promise<AnalyticsSummary>
 }
 
+// AnomalyReport is the outcome of the daily data check (/admin/anomalies).
+export interface AnomalyReport {
+  checked_at: string | null
+  kinds: { kind: string; total: number; new: number }[]
+  groups: { kind: string; cpo_id: string; operator: string; example: string; total: number; new: number; first_seen: string | null }[]
+}
+
+export async function fetchAnomalies(token: string): Promise<AnomalyReport> {
+  const res = await fetch(`${BASE}/admin/anomalies`, { headers: { Authorization: `Bearer ${token}` } })
+  if (!res.ok) throw new Error(`anomalies ${res.status}`)
+  return res.json() as Promise<AnomalyReport>
+}
+
 // fetchNginxReport returns the GoAccess traffic report HTML (admin-gated), for
 // rendering in an <iframe srcDoc>. Throws on 401 so the dashboard can re-prompt.
 export async function fetchNginxReport(token: string): Promise<string> {

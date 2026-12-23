@@ -40,6 +40,7 @@ func (s *server) registerAdmin(api huma.API) {
 
 	huma.Register(api, op("admin-list-runs", http.MethodGet, "/admin/runs", "Recent ingestion runs"), s.opAdminRuns)
 	huma.Register(api, op("admin-analytics", http.MethodGet, "/admin/analytics", "First-party analytics rollup"), s.opAdminAnalytics)
+	huma.Register(api, op("admin-anomalies", http.MethodGet, "/admin/anomalies", "Outcome of the daily data check"), s.opAdminAnomalies)
 	huma.Register(api, op("admin-ocpi-register", http.MethodPost, "/admin/sources/{id}/ocpi/register", "Run the OCPI credentials handshake with a CPO"), s.opOCPIRegister)
 }
 
@@ -286,4 +287,19 @@ func (s *server) opAdminRuns(ctx context.Context, in *adminRunsIn) (*runsOut, er
 	out := &runsOut{}
 	out.Body.Runs = runs
 	return out, nil
+}
+
+// ---- data check ----
+
+type adminAnomaliesOut struct {
+	Body store.AnomalyReport
+}
+
+func (s *server) opAdminAnomalies(ctx context.Context, _ *struct{}) (*adminAnomaliesOut, error) {
+	r, err := s.st.Anomalies(ctx)
+	if err != nil {
+		s.log.Error("admin anomalies", "err", err)
+		return nil, huma.Error500InternalServerError("query failed")
+	}
+	return &adminAnomaliesOut{Body: r}, nil
 }

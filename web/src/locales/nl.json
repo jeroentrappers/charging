@@ -142,7 +142,8 @@
     "freeConnected": "Gratis aangesloten",
     "priceConfirmed": "Prijs bevestigd {{ago}}",
     "viaSource": "via {{source}}",
-    "referencePrice": "Referentieprijs (10→80%)"
+    "referencePrice": "Referentieprijs (10→80%)",
+    "priceIncomplete": "De gepubliceerde prijs van de uitbater is onvolledig of kan niet kloppen. Daarom berekenen en rangschikken we ze niet."
   },
   "comp": {
     "ENERGY": "Energie",

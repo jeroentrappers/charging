@@ -142,7 +142,8 @@
     "freeConnected": "Gratuit pendant le branchement",
     "priceConfirmed": "Prix confirmé {{ago}}",
     "viaSource": "via {{source}}",
-    "referencePrice": "Prix de référence (10→80 %)"
+    "referencePrice": "Prix de référence (10→80 %)",
+    "priceIncomplete": "Le prix publié par l'opérateur est incomplet ou ne peut pas être correct. Nous ne le calculons donc pas et ne le classons pas."
   },
   "comp": {
     "ENERGY": "Énergie",

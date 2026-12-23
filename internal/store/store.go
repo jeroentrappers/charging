@@ -626,6 +626,29 @@ func (s *Store) ReplaceTariff(ctx context.Context, chargerID int64, w TariffWrit
 	})
 }
 
+// A charger is flapping when its last flapVersions tariff versions all opened
+// within flapWindow and hold only two different tariffs. A day and a night price
+// published in turn stay well below that: 14 a week.
+const (
+	flapVersions = 20
+	flapWindow   = 7 * 24 * time.Hour
+)
+
+// Flapping reports whether the charger keeps alternating between its open tariff
+// and the one with newHash, and the headline price of the open one.
+func (s *Store) Flapping(ctx context.Context, chargerID int64, newHash string) (flapping bool, open *float64, err error) {
+	err = s.Pool.QueryRow(ctx, `
+		WITH recent AS (
+			SELECT tariff_hash, observed_from, observed_to, comparable_price_eur
+			FROM tariff_version WHERE charger_id = $1
+			ORDER BY observed_from DESC LIMIT $3)
+		SELECT count(*) = $3 AND min(observed_from) > now() - $4::interval
+		       AND count(DISTINCT tariff_hash) = 2 AND bool_or(tariff_hash = $2),
+		       max(comparable_price_eur) FILTER (WHERE observed_to IS NULL)::float8
+		FROM recent`, chargerID, newHash, flapVersions, flapWindow).Scan(&flapping, &open)
+	return flapping, open, err
+}
+
 // ConfirmTariff bumps last_confirmed_at on one charger's open tariff version —
 // used by the on-demand live lookup, which already knows the charger id.
 func (s *Store) ConfirmTariff(ctx context.Context, chargerID int64) error {

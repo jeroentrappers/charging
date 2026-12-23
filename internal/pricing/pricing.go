@@ -83,7 +83,11 @@ var today = time.Now
 // are then taken to be out of date.
 //
 // testdata/vectors.json pins this behaviour; web/src/pricing.ts must agree.
+// An incomplete tariff (see Check) has no price: part of the cost is missing.
 func Evaluate(t model.Tariff, s Session) (float64, bool) {
+	if Incomplete(t) {
+		return 0, false
+	}
 	if total, ok := evaluate(t, s, s.date()); ok {
 		return total, true
 	}

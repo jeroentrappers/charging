@@ -117,6 +117,10 @@ each result as a **color-coded price pin**; the charger detail shows price
   A new `tariff_version` row is written **only when the tariff content changes**
   (order-independent content hash). "Current price" is one indexed row; "price
   at time T" is a temporal range query.
+- **Publishing errors**: `pricing.Check` marks tariffs without a (plausible) kWh
+  price as incomplete, so they are shown but not ranked, and leaves out a
+  per-minute fee that is a copy of another price. A daily check lists these and
+  other suspicious data on the admin page (`/admin`, Data check).
 - **Manufactured history.** OCPI feeds expose only the *current* tariff; we build
   history by polling and recording observed changes — see the honesty rules.
 - **Availability is current-only** (overwritten each poll), by design.

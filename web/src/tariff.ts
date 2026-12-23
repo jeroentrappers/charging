@@ -34,6 +34,12 @@ export interface TariffStruct {
   ocpi_id?: string
   currency: string
   elements: TariffElement[]
+  issue?: string // what is wrong with the published tariff (internal/pricing/issue.go)
+}
+
+/** Part of the price is missing or wrong, so no session can be priced. */
+export function incomplete(t: TariffStruct | null | undefined): boolean {
+  return t?.issue === 'no_energy_price' || t?.issue === 'energy_price_too_low'
 }
 
 export interface Session {
@@ -145,6 +151,7 @@ function evaluateOn(t: TariffStruct, s: Session, day: string): number | null {
 
 /** Cost of a session in the tariff's currency; null when nothing applies. */
 export function evaluate(t: TariffStruct, s: Session): number | null {
+  if (incomplete(t)) return null
   // Dates that leave nothing applicable are taken to be out of date: the
   // operator still publishes the tariff.
   return evaluateOn(t, s, localDay(s.at)) ?? evaluateOn(t, s, '')

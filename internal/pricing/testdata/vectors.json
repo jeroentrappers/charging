@@ -1640,6 +1640,84 @@
     "at": "2026-06-03T12:00:00"
    },
    "expected": null
+  },
+  {
+   "name": "incomplete: no kWh price",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "issue": "no_energy_price",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "FLAT",
+        "price": 0.24,
+        "step_size": 1
+       }
+      ]
+     }
+    ]
+   },
+   "session": {
+    "kwh": 20,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": null
+  },
+  {
+   "name": "incomplete: kWh price too low",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "issue": "energy_price_too_low",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.0059,
+        "step_size": 1
+       }
+      ]
+     }
+    ]
+   },
+   "session": {
+    "kwh": 20,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": null
+  },
+  {
+   "name": "copied fee already removed",
+   "tariff": {
+    "ocpi_id": "t",
+    "currency": "EUR",
+    "issue": "copied_time_fee",
+    "elements": [
+     {
+      "price_components": [
+       {
+        "type": "ENERGY",
+        "price": 0.5,
+        "step_size": 1
+       }
+      ]
+     }
+    ]
+   },
+   "session": {
+    "kwh": 20,
+    "power": 11,
+    "avg_power": 0,
+    "at": "2026-06-03T12:00:00"
+   },
+   "expected": 10
   }
  ]
 }

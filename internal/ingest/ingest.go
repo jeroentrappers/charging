@@ -559,6 +559,7 @@ func (e *Engine) processStatusTariff(ctx context.Context, id int64, conn model.C
 // processStatusTariffFrom is processStatusTariff with the charger's open rate
 // already loaded (in bulk, by applyStatuses).
 func (e *Engine) processStatusTariffFrom(ctx context.Context, id int64, conn model.Connector, tar model.Tariff, cur store.TariffRate, found bool) (bool, error) {
+	tar = pricing.Check(conn.CPOID, tar)
 	if found && cur.OCPIID == tar.OCPIID && cur.Headline != nil {
 		if headline, _ := e.euroPrices(ctx, tar, conn); headline != nil && math.Abs(*headline-*cur.Headline) < 1e-4 {
 			return false, nil
@@ -637,6 +638,7 @@ func (e *Engine) processTariff(ctx context.Context, id int64, conn model.Connect
 		return false, nil
 	}
 
+	tar = pricing.Check(conn.CPOID, tar)
 	newHash := tar.Hash()
 	curHash, found, err := e.Store.CurrentTariffHash(ctx, id)
 	if err != nil {
@@ -681,6 +683,19 @@ func (e *Engine) processTariff(ctx context.Context, id int64, conn model.Connect
 		var err error
 		if pricesJSON, err = json.Marshal(prices); err != nil {
 			return false, fmt.Errorf("marshal prices: %w", err)
+		}
+	}
+
+	if found {
+		// A source that alternates between two tariffs (two entries for one charge
+		// point, or a fee that comes and goes with every push) would open a version
+		// each time. Hold the dearer of the two, so nobody pays more than shown.
+		flapping, held, err := e.Store.Flapping(ctx, id, newHash)
+		if err != nil {
+			return false, fmt.Errorf("check flapping: %w", err)
+		}
+		if flapping && (comparable == nil || held != nil && *comparable <= *held+1e-4) {
+			return false, nil
 		}
 	}
 

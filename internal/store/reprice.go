@@ -14,6 +14,8 @@ import (
 type OpenTariff struct {
 	VersionID   int64
 	ChargerID   int64
+	CPOID       string
+	Hash        string
 	PowerKW     float64
 	CurrentType string
 	Components  []byte
@@ -25,7 +27,7 @@ type OpenTariff struct {
 // charger order, starting after the given charger id.
 func (s *Store) OpenTariffs(ctx context.Context, after int64, limit int) ([]OpenTariff, error) {
 	rows, err := s.Pool.Query(ctx, `
-		SELECT tv.id, tv.charger_id, COALESCE(c.power_kw,0)::float8, COALESCE(c.current_type,''),
+		SELECT tv.id, tv.charger_id, c.cpo_id, tv.tariff_hash, COALESCE(c.power_kw,0)::float8, COALESCE(c.current_type,''),
 		       tv.price_components, tv.comparable_price_eur::float8, COALESCE(tv.comparable_prices,'{}'::jsonb)
 		FROM tariff_version tv JOIN charger c ON c.id = tv.charger_id
 		WHERE tv.observed_to IS NULL AND NOT c.retired AND tv.charger_id > $1
@@ -39,7 +41,7 @@ func (s *Store) OpenTariffs(ctx context.Context, after int64, limit int) ([]Open
 	for rows.Next() {
 		var o OpenTariff
 		var prices []byte
-		if err := rows.Scan(&o.VersionID, &o.ChargerID, &o.PowerKW, &o.CurrentType, &o.Components, &o.Comparable, &prices); err != nil {
+		if err := rows.Scan(&o.VersionID, &o.ChargerID, &o.CPOID, &o.Hash, &o.PowerKW, &o.CurrentType, &o.Components, &o.Comparable, &prices); err != nil {
 			return nil, err
 		}
 		o.Prices = decodePrices(prices)
@@ -53,6 +55,33 @@ type DerivedPrices struct {
 	VersionID  int64
 	Comparable *float64
 	Prices     []byte
+}
+
+// TariffContent is a checked tariff (see pricing.Check) to store on a version.
+type TariffContent struct {
+	VersionID  int64
+	OldHash    string // the version is left alone when it no longer has this hash
+	Hash       string
+	Components []byte
+}
+
+// UpdateTariffContents rewrites the stored tariff of versions that are still open,
+// without opening new ones: the operator changed nothing, only our reading did.
+func (s *Store) UpdateTariffContents(ctx context.Context, ws []TariffContent) error {
+	if len(ws) == 0 {
+		return nil
+	}
+	ids := make([]int64, len(ws))
+	old, hash, comps := make([]string, len(ws)), make([]string, len(ws)), make([]string, len(ws))
+	for i, w := range ws {
+		ids[i], old[i], hash[i], comps[i] = w.VersionID, w.OldHash, w.Hash, string(w.Components)
+	}
+	_, err := s.Pool.Exec(ctx, `
+		UPDATE tariff_version tv
+		   SET tariff_hash = u.hash, price_components = u.comps::jsonb
+		  FROM unnest($1::bigint[], $2::text[], $3::text[], $4::text[]) AS u(id, old, hash, comps)
+		 WHERE tv.id = u.id AND tv.observed_to IS NULL AND tv.tariff_hash = u.old`, ids, old, hash, comps)
+	return err
 }
 
 // UpdateDerivedPrices stores euro figures on tariff versions that are still open.

@@ -142,7 +142,8 @@
     "freeConnected": "Free while plugged in",
     "priceConfirmed": "Price confirmed {{ago}}",
     "viaSource": "via {{source}}",
-    "referencePrice": "Reference price (10→80%)"
+    "referencePrice": "Reference price (10→80%)",
+    "priceIncomplete": "The operator's published price is incomplete or can't be right, so we don't calculate or rank it."
   },
   "comp": {
     "ENERGY": "Energy",

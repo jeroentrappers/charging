@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/appmire/charging/internal/model"
+	"github.com/appmire/charging/internal/pricing"
 	"github.com/appmire/charging/internal/store"
 )
 
@@ -27,6 +28,13 @@ func (s *Scheduler) runReprice(ctx context.Context) {
 		} else {
 			s.log.Info("repriced open tariffs", "seen", seen, "changed", changed, "dur", time.Since(start))
 		}
+		// Right after, so the check sees the tariffs as just reviewed.
+		start = time.Now()
+		if total, added, err := s.eng.Store.RecordAnomalies(ctx); err != nil {
+			s.log.Error("data check", "err", err)
+		} else {
+			s.log.Info("data check", "problems", total, "new", added, "dur", time.Since(start))
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -39,7 +47,7 @@ func (s *Scheduler) runReprice(ctx context.Context) {
 const repriceBatch = 5000
 
 // RepriceOpen derives the euro figures of every open tariff version again and
-// stores those that differ. It opens no new versions: the published tariff is the
+// stores those that differ, after checking the tariff for publishing errors. It opens no new versions: the published tariff is the
 // same. A tariff whose currency can't be converted right now is left alone.
 func (e *Engine) RepriceOpen(ctx context.Context) (seen, changed int, err error) {
 	var after int64
@@ -52,12 +60,22 @@ func (e *Engine) RepriceOpen(ctx context.Context) (seen, changed int, err error)
 			return seen, changed, nil
 		}
 		var writes []store.DerivedPrices
+		var contents []store.TariffContent
 		for _, o := range batch {
 			after = o.ChargerID
 			seen++
 			var tar model.Tariff
 			if json.Unmarshal(o.Components, &tar) != nil {
 				continue
+			}
+			// The checks for publishing errors apply to what is already stored too.
+			if checked := pricing.Check(o.CPOID, tar); checked.Issue != tar.Issue || checked.Hash() != tar.Hash() {
+				tar = checked
+				js, err := tar.Components()
+				if err != nil {
+					return seen, changed, err
+				}
+				contents = append(contents, store.TariffContent{VersionID: o.VersionID, OldHash: o.Hash, Hash: tar.Hash(), Components: js})
 			}
 			if _, ok := e.toEUR(ctx, 1, tar.Currency); !ok {
 				continue
@@ -74,6 +92,9 @@ func (e *Engine) RepriceOpen(ctx context.Context) (seen, changed int, err error)
 				return seen, changed, err
 			}
 			writes = append(writes, store.DerivedPrices{VersionID: o.VersionID, Comparable: comparable, Prices: js})
+		}
+		if err := e.Store.UpdateTariffContents(ctx, contents); err != nil {
+			return seen, changed, err
 		}
 		if err := e.Store.UpdateDerivedPrices(ctx, writes); err != nil {
 			return seen, changed, err

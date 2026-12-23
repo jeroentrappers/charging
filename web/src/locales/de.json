@@ -142,7 +142,8 @@
     "freeConnected": "Kostenlos während angesteckt",
     "priceConfirmed": "Preis bestätigt {{ago}}",
     "viaSource": "über {{source}}",
-    "referencePrice": "Referenzpreis (10→80 %)"
+    "referencePrice": "Referenzpreis (10→80 %)",
+    "priceIncomplete": "Der veröffentlichte Preis des Betreibers ist unvollständig oder kann nicht stimmen. Deshalb berechnen und vergleichen wir ihn nicht."
   },
   "comp": {
     "ENERGY": "Energie",

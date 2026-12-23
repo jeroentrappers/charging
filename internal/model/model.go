@@ -85,10 +85,13 @@ type TariffElement struct {
 
 // Tariff is a normalized, currency-aware ad-hoc tariff.
 type Tariff struct {
-	OCPIID      string          `json:"ocpi_id"`
-	Currency    string          `json:"currency"`
-	Elements    []TariffElement `json:"elements"`
-	LastUpdated time.Time       `json:"-"` // excluded from the content hash
+	OCPIID   string          `json:"ocpi_id"`
+	Currency string          `json:"currency"`
+	Elements []TariffElement `json:"elements"`
+	// Issue names what is wrong with the published tariff, if anything (see
+	// pricing.Check). It is our remark, not part of the content hash.
+	Issue       string    `json:"issue,omitempty"`
+	LastUpdated time.Time `json:"-"` // excluded from the content hash
 }
 
 // Hash returns a stable content hash of the tariff's pricing structure,
@@ -161,6 +164,9 @@ func (c Connector) FixLocation(country string) (Connector, bool) {
 	if math.Abs(lat) <= 1.5 && math.Abs(lon) <= 1.5 { // placeholder near null island
 		return c, false
 	}
+	if math.Abs(lat-lon) < 0.0005 { // one coordinate filed as both
+		return c, false
+	}
 	if inEurope(lat, lon) {
 		return c, true
 	}
@@ -176,11 +182,51 @@ func (c Connector) FixLocation(country string) (Connector, bool) {
 
 func inEurope(lat, lon float64) bool { return lat >= 27 && lat <= 72 && lon >= -32 && lon <= 45 }
 
+// maxCitiesPerPoint is how many different cities chargers at one exact position
+// can name before the position is taken to be a placeholder. A site on a boundary
+// or spelled in several ways names two or three; a publisher's default position
+// (its head office, the middle of Berlin, a spot in the North Sea) names many.
+const maxCitiesPerPoint = 4
+
+type point struct{ lat, lon float64 }
+
+func (c Connector) point() point {
+	return point{math.Round(c.Lat*1e5) / 1e5, math.Round(c.Lon*1e5) / 1e5}
+}
+
+// sharedPlaceholders returns the positions named by chargers in more than
+// maxCitiesPerPoint cities.
+func sharedPlaceholders(conns []Connector) map[point]bool {
+	cities := map[point]map[string]bool{}
+	for _, c := range conns {
+		city := strings.ToLower(strings.TrimSpace(c.City))
+		if city == "" {
+			continue
+		}
+		p := c.point()
+		if cities[p] == nil {
+			cities[p] = map[string]bool{}
+		}
+		cities[p][city] = true
+	}
+	out := map[point]bool{}
+	for p, names := range cities {
+		if len(names) > maxCitiesPerPoint {
+			out[p] = true
+		}
+	}
+	return out
+}
+
 // KeepPlausible returns conns with implausible locations fixed or left out
-// (see FixLocation), and how many it left out. It filters in place.
+// (see FixLocation and sharedPlaceholders), and how many it left out. It filters in place.
 func KeepPlausible(conns []Connector, country string) ([]Connector, int) {
+	shared := sharedPlaceholders(conns)
 	kept := conns[:0]
 	for _, c := range conns {
+		if shared[c.point()] {
+			continue
+		}
 		if fixed, ok := c.FixLocation(country); ok {
 			kept = append(kept, fixed)
 		}
