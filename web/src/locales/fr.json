@@ -108,6 +108,9 @@
     "empty": "Aucune borne trouvée à proximité.",
     "caveat": "Prix à l'acte (sans abonnement) — votre carte de recharge peut différer. Données : transportdata.be / AFIR.",
     "alongRoute": "le long de votre trajet",
+    "freeClaimed_one": "{{count}} gratuite selon l'opérateur",
+    "freeClaimed_other": "{{count}} gratuites selon l'opérateur",
+    "freeNote": "L'opérateur indique un prix de 0 €. Nous ne savons pas si la recharge est vraiment gratuite ou si le prix manque. Vérifiez à la borne.",
     "searchArea": "Rechercher dans cette zone"
   },
   "avail": {
@@ -143,6 +146,7 @@
     "priceConfirmed": "Prix confirmé {{ago}}",
     "viaSource": "via {{source}}",
     "referencePrice": "Prix de référence (10→80 %)",
+    "freeClaimed": "Gratuit selon l'opérateur (0 €). Nous ne savons pas si c'est exact ou si le prix manque. Vérifiez à la borne.",
     "priceIncomplete": "Le prix publié par l'opérateur est incomplet ou ne peut pas être correct. Nous ne le calculons donc pas et ne le classons pas."
   },
   "comp": {

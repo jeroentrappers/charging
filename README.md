@@ -86,6 +86,10 @@ not strictly the nearest or the raw-cheapest:
 - **Per-car, time-of-day price**: energy×€/kWh (with charging losses) + duration
   (energy ÷ speed, DC taper) ×€/h + the FLAT session fee, evaluated at the
   current time so peak/off-peak tariffs rank correctly.
+- **Free is listed apart**: operators also publish €0 when they have not filled in
+  a price, so those chargers never rank first; the nearest ones get their own
+  "free according to the operator" group (`/chargers/cheapest` puts them after the
+  priced ones).
 - **Detour**: the round-trip to reach a charger adds extra energy (consumption ×
   km × a reference €/kWh) and time (× a value-of-time €/h) — a cheaper charger
   far off your route isn't actually cheaper. Toggle + tune in settings.

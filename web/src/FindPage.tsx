@@ -8,6 +8,7 @@ import { rankChargers } from './pricing'
 import { type Place } from './geocode'
 import type { NavState } from './url'
 import type { Settings } from './settings'
+import { isFree } from './rank'
 import { AvailBadge, availOf, eur, km, plugLabel, priceOf, type Filters } from './ui'
 
 const ChargerDetail = lazy(() => import('./ChargerDetail').then((m) => ({ default: m.ChargerDetail })))
@@ -197,6 +198,11 @@ export function FindPage(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [raw, props.settings, props.filters.plugCompatible, fxReady])
 
+  const listed = useMemo(() => chargers.filter((c) => !isFree(c)), [chargers])
+  const free = useMemo(() => chargers.filter(isFree), [chargers])
+  const [freeOpen, setFreeOpen] = useState(false)
+  const showFree = freeOpen || listed.length === 0
+
   // Live availability: watch the rows on show, including every charger inside a
   // cluster, plus an open detail, and patch statuses in place as the server
   // pushes changes. Re-sends the watch list only when the set of ids changes.
@@ -310,6 +316,55 @@ export function FindPage(props: {
   // Offered once the map has moved well away from where the list was searched.
   const canSearchArea = !tripTo && vp != null && distanceM([vp.lat, vp.lon], origin) > Math.max(1000, vp.radiusM / 2)
 
+  const renderRow = (c: Charger) => {
+    const cluster = isCluster(c)
+    const open = cluster && openClusters[c.id]
+    return (
+      <div key={c.id} className="row-group">
+        <button
+          className={`row ${c.id === selectedId ? 'sel' : ''}`}
+          aria-expanded={cluster ? !!open : undefined}
+          onClick={() => (cluster ? setOpenClusters((m) => ({ ...m, [c.id]: !m[c.id] })) : select(c.id))}
+        >
+          <span className="price">
+            {eur(priceOf(c))}
+            {c.price_via && <span className="price-via">{c.price_estimated ? '≈' : ''} {c.price_via}</span>}
+          </span>
+          <span>
+            <div className="name">{c.name || c.cpo_id}</div>
+            <div className="sub">
+              {c.power_kw} kW {c.current_type} · {plugLabel(c.plug_type)} · {km(c.distance_m)}
+              {c.detour_eur != null && c.detour_eur > 0 && <span className="detour"> · +{eur(c.detour_eur)} {t('find.detour')}</span>}
+              {c.avoid && <span className="flag-badge"> · ⚠ {t('report.flagged')}</span>}
+            </div>
+          </span>
+          <span className="right">
+            {cluster ? (
+              <span className="cluster-count">
+                <span className="free">{c.group_available ?? 0}</span>/{c.group_total} {t('find.free')}
+                <span className="chev">{open ? '▾' : '▸'}</span>
+              </span>
+            ) : (
+              <AvailBadge a={availOf(c)} />
+            )}
+          </span>
+        </button>
+        {open && (
+          <div className="members">
+            {(c.members ?? []).map((m: ClusterMember) => (
+              <button key={m.id} className="member-row" onClick={() => selectMember(c, m)}>
+                <span className="member-id">{m.evse_uid || `#${m.id}`}</span>
+                <span className={`badge ${m.status === 'unknown' ? 'unknown' : m.status === 'free' ? 'free' : 'busy'}`}>
+                  {t(`avail.${m.status === 'free' ? 'free' : m.status === 'busy' ? 'busy' : 'unknown'}`)}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    )
+  }
+
   return (
     <div className="find">
       <MapView
@@ -344,7 +399,7 @@ export function FindPage(props: {
       <div className={`sheet ${expanded ? 'expanded' : ''}`}>
         <div className="handle"><button aria-label="toggle list" onClick={() => setExpanded((e) => !e)} /></div>
         <div className="sheet-head">
-          <h2>{loading ? t('find.searching') : t('find.chargers', { count: chargers.length })}</h2>
+          <h2>{loading ? t('find.searching') : t('find.chargers', { count: listed.length })}</h2>
           {tripTo ? (
             <TripSummary route={route} settings={props.settings} needOrigin={!corridor} path={props.tripPath} />
           ) : (
@@ -356,54 +411,21 @@ export function FindPage(props: {
           {!error && !loading && chargers.length === 0 && (
             <div className="state">{props.filters.available ? t('find.emptyAvailable') : t('find.empty')}</div>
           )}
-          {chargers.map((c) => {
-            const cluster = isCluster(c)
-            const open = cluster && openClusters[c.id]
-            return (
-              <div key={c.id} className="row-group">
-                <button
-                  className={`row ${c.id === selectedId ? 'sel' : ''}`}
-                  aria-expanded={cluster ? !!open : undefined}
-                  onClick={() => (cluster ? setOpenClusters((m) => ({ ...m, [c.id]: !m[c.id] })) : select(c.id))}
-                >
-                  <span className="price">
-                    {eur(priceOf(c))}
-                    {c.price_via && <span className="price-via">{c.price_estimated ? '≈' : ''} {c.price_via}</span>}
-                  </span>
-                  <span>
-                    <div className="name">{c.name || c.cpo_id}</div>
-                    <div className="sub">
-                      {c.power_kw} kW {c.current_type} · {plugLabel(c.plug_type)} · {km(c.distance_m)}
-                      {c.detour_eur != null && c.detour_eur > 0 && <span className="detour"> · +{eur(c.detour_eur)} {t('find.detour')}</span>}
-                      {c.avoid && <span className="flag-badge"> · ⚠ {t('report.flagged')}</span>}
-                    </div>
-                  </span>
-                  <span className="right">
-                    {cluster ? (
-                      <span className="cluster-count">
-                        <span className="free">{c.group_available ?? 0}</span>/{c.group_total} {t('find.free')}
-                        <span className="chev">{open ? '▾' : '▸'}</span>
-                      </span>
-                    ) : (
-                      <AvailBadge a={availOf(c)} />
-                    )}
-                  </span>
-                </button>
-                {open && (
-                  <div className="members">
-                    {(c.members ?? []).map((m: ClusterMember) => (
-                      <button key={m.id} className="member-row" onClick={() => selectMember(c, m)}>
-                        <span className="member-id">{m.evse_uid || `#${m.id}`}</span>
-                        <span className={`badge ${m.status === 'unknown' ? 'unknown' : m.status === 'free' ? 'free' : 'busy'}`}>
-                          {t(`avail.${m.status === 'free' ? 'free' : m.status === 'busy' ? 'busy' : 'unknown'}`)}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )
-          })}
+          {free.length > 0 && (
+            <div className="free-group">
+              <button type="button" className="free-head" aria-expanded={showFree} onClick={() => setFreeOpen((o) => !o)}>
+                {t('find.freeClaimed', { count: free.length })}
+                <span className="chev">{showFree ? '▾' : '▸'}</span>
+              </button>
+              {showFree && (
+                <>
+                  <p className="caveat">{t('find.freeNote')}</p>
+                  {free.map(renderRow)}
+                </>
+              )}
+            </div>
+          )}
+          {listed.map(renderRow)}
           {chargers.length > 0 && <p className="caveat">{t('find.caveat')}</p>}
         </div>
       </div>

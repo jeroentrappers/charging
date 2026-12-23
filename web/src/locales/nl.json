@@ -108,6 +108,9 @@
     "empty": "Geen laadpunten in de buurt gevonden.",
     "caveat": "Drive-up (ad-hoc) prijzen — je laadpas kan afwijken. Bron: transportdata.be / AFIR.",
     "alongRoute": "langs je route",
+    "freeClaimed_one": "{{count}} gratis volgens de uitbater",
+    "freeClaimed_other": "{{count}} gratis volgens de uitbater",
+    "freeNote": "De uitbater geeft een prijs van € 0 op. We weten niet of laden hier echt gratis is of dat de prijs gewoon ontbreekt. Kijk dit na aan de laadpaal.",
     "searchArea": "Zoek in dit gebied"
   },
   "avail": {
@@ -143,6 +146,7 @@
     "priceConfirmed": "Prijs bevestigd {{ago}}",
     "viaSource": "via {{source}}",
     "referencePrice": "Referentieprijs (10→80%)",
+    "freeClaimed": "Gratis volgens de uitbater (€ 0). We weten niet of dat klopt of dat de prijs gewoon ontbreekt. Kijk dit na aan de laadpaal.",
     "priceIncomplete": "De gepubliceerde prijs van de uitbater is onvolledig of kan niet kloppen. Daarom berekenen en rangschikken we ze niet."
   },
   "comp": {

@@ -2,6 +2,7 @@ package store
 
 import (
 	"math"
+	"slices"
 	"sort"
 )
 
@@ -22,17 +23,31 @@ func memberState(c NearbyCharger) string {
 	return "busy"
 }
 
+// PriceTier orders chargers by how much their price can be trusted for ranking:
+// a real price, then a price of exactly zero, then none. Operators also publish
+// zero when they have not filled in a price, so zero must not win on price.
+func PriceTier(price *float64) int {
+	switch {
+	case price == nil:
+		return 2
+	case *price == 0:
+		return 1
+	default:
+		return 0
+	}
+}
+
 // betterRep reports whether a should represent a cluster over b: prefer a priced
 // charger, then the cheaper one, then the nearer one. The representative carries
 // the cluster's headline price + structured tariff (co-located same-power
 // chargers share a tariff, so this is the group's price).
 func betterRep(a, b NearbyCharger) bool {
-	ap, bp := a.PriceEUR, b.PriceEUR
-	if (ap == nil) != (bp == nil) {
-		return ap != nil
+	at, bt := PriceTier(a.PriceEUR), PriceTier(b.PriceEUR)
+	if at != bt {
+		return at < bt
 	}
-	if ap != nil && bp != nil && *ap != *bp {
-		return *ap < *bp
+	if at == 0 && *a.PriceEUR != *b.PriceEUR {
+		return *a.PriceEUR < *b.PriceEUR
 	}
 	return a.DistanceM < b.DistanceM
 }
@@ -43,7 +58,7 @@ func betterRep(a, b NearbyCharger) bool {
 // 100 identical chargers shows as one entry instead of 100. Single-charger groups
 // pass through unchanged (GroupTotal stays 0).
 //
-// Clusters are ordered priced-first, then cheapest, then nearest, and truncated
+// Clusters are ordered by PriceTier, then cheapest, then nearest, and truncated
 // to limit. When preferPriced is set (corridor search) and any priced cluster
 // exists, unpriced clusters are dropped entirely; otherwise they're kept (just
 // ranked last) so the result is never empty.
@@ -121,8 +136,23 @@ func ClusterByLocationPower(rows []NearbyCharger, limit int, preferPriced bool) 
 		}
 	}
 
-	if len(out) > limit {
-		out = out[:limit]
+	return truncateKeepingFree(out, limit)
+}
+
+// truncateKeepingFree cuts sorted clusters to limit, holding up to a tenth of the
+// places for the nearest zero-priced ones: clients list those apart, so they
+// should neither push out real prices nor disappear behind them.
+func truncateKeepingFree(out []NearbyCharger, limit int) []NearbyCharger {
+	if len(out) <= limit {
+		return out
 	}
-	return out
+	after := func(tier int) int {
+		return sort.Search(len(out), func(i int) bool { return PriceTier(out[i].PriceEUR) > tier })
+	}
+	paid, unpriced := out[:after(0)], out[after(1):]
+	free := out[len(paid):after(1)]
+	free = free[:min(len(free), max(limit/10, 1))]
+	paid = paid[:min(len(paid), limit-len(free))]
+	unpriced = unpriced[:min(len(unpriced), limit-len(free)-len(paid))]
+	return slices.Concat(paid, free, unpriced)
 }

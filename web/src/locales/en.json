@@ -108,6 +108,9 @@
     "empty": "No chargers found nearby.",
     "caveat": "Drive-up (ad-hoc) prices — your charge card may differ. Data: transportdata.be / AFIR.",
     "alongRoute": "along your route",
+    "freeClaimed_one": "{{count}} free according to the operator",
+    "freeClaimed_other": "{{count}} free according to the operator",
+    "freeNote": "The operator publishes a price of €0. We can't tell whether charging is really free or the price is just missing. Check at the charger.",
     "searchArea": "Search this area"
   },
   "avail": {
@@ -143,6 +146,7 @@
     "priceConfirmed": "Price confirmed {{ago}}",
     "viaSource": "via {{source}}",
     "referencePrice": "Reference price (10→80%)",
+    "freeClaimed": "Free according to the operator (€0). We can't tell whether that's right or the price is just missing. Check at the charger.",
     "priceIncomplete": "The operator's published price is incomplete or can't be right, so we don't calculate or rank it."
   },
   "comp": {

@@ -70,3 +70,36 @@ func TestClusterByLocationPower_PreferPricedDropsUnpriced(t *testing.T) {
 		t.Fatalf("fallback kept %d (%v); want the unpriced cluster", len(out), out)
 	}
 }
+
+func TestClusterByLocationPower_FreeNeitherWinsNorVanishes(t *testing.T) {
+	at := func(id int64, price *float64, dist float64) NearbyCharger {
+		return NearbyCharger{ID: id, CPOID: "x", Lat: 50 + float64(id)/100, Lon: 4, PowerKW: 11, PriceEUR: price, DistanceM: dist}
+	}
+	var rows []NearbyCharger
+	for i := int64(1); i <= 30; i++ {
+		rows = append(rows, at(i, p(0), float64(1000-i))) // 30 is the nearest
+	}
+	for i := int64(31); i <= 60; i++ {
+		rows = append(rows, at(i, p(float64(i)), 10))
+	}
+	rows = append(rows, at(61, nil, 1))
+
+	out := ClusterByLocationPower(rows, 20, false)
+	if len(out) != 20 || out[0].ID != 31 || out[17].ID != 48 || out[18].ID != 30 || out[19].ID != 29 {
+		t.Fatalf("got %d rows, first %d; want 18 priced, then the 2 nearest free", len(out), out[0].ID)
+	}
+	// Few priced ones: free stays capped, unpriced fills up.
+	out = ClusterByLocationPower(append(rows[:30:30], rows[30], rows[60]), 20, false)
+	if len(out) != 4 || out[0].ID != 31 || out[3].ID != 61 {
+		t.Fatalf("got %d rows; want 1 priced, 2 free, 1 unpriced", len(out))
+	}
+	// Everything fits: nothing is dropped.
+	if out = ClusterByLocationPower(rows, 100, false); len(out) != 61 || out[60].ID != 61 {
+		t.Fatalf("got %d rows; want all 61, unpriced last", len(out))
+	}
+	// A zero price at a site with a real one does not speak for the site.
+	same := []NearbyCharger{at(1, p(0), 5), at(1, p(9), 5)}
+	if out = ClusterByLocationPower(same, 10, false); len(out) != 1 || *out[0].PriceEUR != 9 {
+		t.Fatalf("group price = %v; want 9", *out[0].PriceEUR)
+	}
+}

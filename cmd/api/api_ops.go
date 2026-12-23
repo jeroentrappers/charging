@@ -445,7 +445,16 @@ func weighted(c store.NearbyCharger, selecting bool) *float64 {
 	return &v
 }
 
-// sortByWeighted ranks by the weighted price+detour cost (nulls last), with
+// tier is the PriceTier of the price that weighted ranks on.
+func tier(c store.NearbyCharger, selecting bool) int {
+	if selecting {
+		return store.PriceTier(c.SessionPrice)
+	}
+	return store.PriceTier(c.PriceEUR)
+}
+
+// sortByWeighted ranks by the weighted price+detour cost, after that the chargers
+// published at exactly zero (see store.PriceTier), then the unpriced ones, with
 // corroborated-bad chargers sunk to the bottom (never hidden), then distance.
 func sortByWeighted(res []store.NearbyCharger, selecting bool) {
 	sort.SliceStable(res, func(i, j int) bool {
@@ -453,8 +462,8 @@ func sortByWeighted(res []store.NearbyCharger, selecting bool) {
 			return !res[i].Avoid
 		}
 		wi, wj := weighted(res[i], selecting), weighted(res[j], selecting)
-		if (wi == nil) != (wj == nil) {
-			return wi != nil // priced before unpriced
+		if ti, tj := tier(res[i], selecting), tier(res[j], selecting); ti != tj {
+			return ti < tj
 		}
 		if wi != nil && *wi != *wj {
 			return *wi < *wj

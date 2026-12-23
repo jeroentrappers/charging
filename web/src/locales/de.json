@@ -108,6 +108,9 @@
     "empty": "Keine Ladepunkte in der Nähe gefunden.",
     "caveat": "Ad-hoc-Preise (ohne Vertrag) – deine Ladekarte kann abweichen. Daten: transportdata.be / AFIR.",
     "alongRoute": "entlang deiner Route",
+    "freeClaimed_one": "{{count}} laut Betreiber kostenlos",
+    "freeClaimed_other": "{{count}} laut Betreiber kostenlos",
+    "freeNote": "Der Betreiber gibt einen Preis von 0 € an. Wir wissen nicht, ob das Laden wirklich kostenlos ist oder der Preis nur fehlt. Bitte an der Ladesäule prüfen.",
     "searchArea": "In diesem Gebiet suchen"
   },
   "avail": {
@@ -143,6 +146,7 @@
     "priceConfirmed": "Preis bestätigt {{ago}}",
     "viaSource": "über {{source}}",
     "referencePrice": "Referenzpreis (10→80 %)",
+    "freeClaimed": "Laut Betreiber kostenlos (0 €). Wir wissen nicht, ob das stimmt oder der Preis nur fehlt. Bitte an der Ladesäule prüfen.",
     "priceIncomplete": "Der veröffentlichte Preis des Betreibers ist unvollständig oder kann nicht stimmen. Deshalb berechnen und vergleichen wir ihn nicht."
   },
   "comp": {

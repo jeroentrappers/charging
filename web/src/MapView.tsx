@@ -254,7 +254,7 @@ export function MapView(props: {
   }, [])
   const dark = useDarkTheme()
   const [min, max] = useMemo(() => {
-    const ps = props.chargers.map(priceOf).filter((p): p is number => p != null)
+    const ps = props.chargers.map(priceOf).filter((p): p is number => p != null && p > 0) // zero is not a price to compare with
     return ps.length ? [Math.min(...ps), Math.max(...ps)] : [0, 0]
   }, [props.chargers])
 
@@ -306,7 +306,7 @@ export function MapView(props: {
               lat={c.lat}
               lon={c.lon}
               label={p == null ? '–' : `€${Math.round(p)}`}
-              color={priceColor(p, min, max)}
+              color={priceColor(p || null, min, max)}
               cls={['price-pin', sel && 'sel', c.avoid && 'avoid', c.availability_stale && 'stale'].filter(Boolean).join(' ')}
               sel={sel}
               onClick={onMarker}

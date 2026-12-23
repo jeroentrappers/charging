@@ -279,6 +279,8 @@ button { font: inherit; cursor: pointer; }
 [data-theme='dark'] .cluster-count .free { color: #4ade80; }
 .cluster-count .chev { margin-left: 6px; color: var(--muted); font-weight: 400; }
 .members { padding: 0 8px 8px 8px; display: flex; flex-direction: column; gap: 2px; }
+.free-group { border-bottom: 1px solid var(--line); }
+.free-head { width: 100%; display: flex; justify-content: space-between; gap: 8px; padding: 12px 8px; border: 0; background: transparent; font: inherit; font-weight: 600; color: var(--ink); text-align: left; cursor: pointer; }
 .member-row {
   display: flex; justify-content: space-between; align-items: center; gap: 10px;
   padding: 6px 10px; border-radius: 8px; background: rgba(0,0,0,0.03); border: 0; width: 100%;

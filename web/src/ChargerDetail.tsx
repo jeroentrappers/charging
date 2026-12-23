@@ -319,6 +319,7 @@ export function ChargerDetail({ charger, onClose }: { charger: Charger; onClose:
           <div className="cell"><div className="k">{t('detail.distance')}</div><div className="v">{Math.round(charger.distance_m)} m</div></div>
         </div>
 
+        {priceOf(charger) === 0 && <p className="warn-note">{t('detail.freeClaimed')}</p>}
         {incomplete(charger.price_components) && <p className="warn-note">{t('detail.priceIncomplete')}</p>}
 
         {/* Where the price came from + how fresh — so users can judge trust. */}

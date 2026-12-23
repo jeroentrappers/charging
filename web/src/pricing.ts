@@ -12,11 +12,13 @@ import { fxRatesCached } from './api'
 import type { Charger } from './api'
 import type { Settings } from './settings'
 import { evaluate, type TariffStruct } from './tariff'
+import { rank } from './rank'
 import { MSPS, flatSessionPrice, markupSessionPrice } from './msps'
 
 const EFF_AC = 0.89
 const EFF_DC = 0.94
 const DC_TAPER = 0.73
+const FREE_LIMIT = 10 // chargers published as free, listed apart
 
 // customPrice mirrors pricing.CustomPriceAt: a user-defined session (energy +
 // optional power cap). powerKW <= 0 means "as fast as the charger allows".
@@ -60,7 +62,8 @@ function toEUR(price: number | null, currency: string | undefined): number | nul
 
 // rankChargers prices each candidate for the user's car + charging profile at
 // `now`, adds the detour, and returns the cheapest `limit` by weighted cost
-// (avoid-flagged sink to the bottom; unpriceable last). It writes the computed
+// (avoid-flagged sink to the bottom; unpriceable last), followed by the nearest
+// ones published as free (see rank.ts). It writes the computed
 // price into session_price_eur and detour_eur so the existing UI renders it.
 export function rankChargers(chargers: Charger[], settings: Settings, now: Date, limit = 50): Charger[] {
   const memberships = (settings.memberships ?? []).map((id) => MSPS.find((m) => m.id === id)).filter(Boolean)
@@ -121,12 +124,5 @@ export function rankChargers(chargers: Charger[], settings: Settings, now: Date,
       _weighted: weighted,
     }
   })
-  ranked.sort((a, b) => {
-    if (!!a.avoid !== !!b.avoid) return a.avoid ? 1 : -1
-    const wa = a._weighted, wb = b._weighted
-    if ((wa == null) !== (wb == null)) return wa == null ? 1 : -1
-    if (wa != null && wb != null && wa !== wb) return wa - wb
-    return a.distance_m - b.distance_m
-  })
-  return ranked.slice(0, limit).map(({ _weighted, ...c }) => c)
+  return rank(ranked, limit, FREE_LIMIT).map(({ _weighted, ...c }) => c)
 }
