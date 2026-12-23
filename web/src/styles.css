@@ -279,7 +279,7 @@ button { font: inherit; cursor: pointer; }
 [data-theme='dark'] .cluster-count .free { color: #4ade80; }
 .cluster-count .chev { margin-left: 6px; color: var(--muted); font-weight: 400; }
 .members { padding: 0 8px 8px 8px; display: flex; flex-direction: column; gap: 2px; }
-.offline-note { margin: 0 8px 4px; padding: 8px 10px; border-radius: 8px; background: rgba(217, 119, 6, .12); color: var(--amber); font-size: 12px; font-weight: 600; }
+.offline-note { position: absolute; left: 8px; right: 8px; bottom: calc(100% + 6px); padding: 8px 10px; border-radius: 8px; background: var(--surface); border: 1px solid var(--amber); box-shadow: var(--shadow); pointer-events: none; color: var(--amber); font-size: 12px; font-weight: 600; }
 .free-group { border-bottom: 1px solid var(--line); }
 .free-head { width: 100%; display: flex; justify-content: space-between; gap: 8px; padding: 12px 8px; border: 0; background: transparent; font: inherit; font-weight: 600; color: var(--ink); text-align: left; cursor: pointer; }
 .member-row {
@@ -406,6 +406,7 @@ table.matrix tr.warn td { color: var(--amber); font-weight: 700; }
     border-right: 1px solid var(--line); order: -1;
   }
   .handle { display: none; }
+  .offline-note { bottom: 8px; } /* the map is beside the list here */
   .insights { padding: 20px 24px; }
   .insights-wrap { max-width: 1000px; margin: 0 auto; }
 }

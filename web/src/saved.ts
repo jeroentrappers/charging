@@ -81,3 +81,10 @@ export async function findSaved(want: SearchKey, anywhere = false): Promise<Save
   }
   return pickSaved(all, want, Date.now(), anywhere)
 }
+
+const SETTLE_M = 150
+
+/** The place to search after a new fix: the old one, unless we really are elsewhere. */
+export function settle(prev: [number, number] | null, next: [number, number]): [number, number] {
+  return prev && distanceM(prev, next) < SETTLE_M ? prev : next
+}

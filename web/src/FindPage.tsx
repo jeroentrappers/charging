@@ -24,7 +24,8 @@ const RESULT_LIMIT = 50
 // A shared /@lat,lon link shows that area. Your own position is only the search
 // origin there if you are about this close to it (or ask to be located).
 const NEAR_AREA_M = 10000
-const LOST_MS = 3000 // offline this long: say so
+const QUIET_MOVE_M = 2000 // moved less than this: refresh the list without announcing it
+const LOST_MS = 8000 // offline this long: say so
 const SLOW_MS = 6000 // no answer yet: show a saved search meanwhile
 const GIVE_UP_MS = 45000
 const RETRY_MS = 20000
@@ -34,6 +35,7 @@ interface Viewport { lat: number; lon: number; radiusM: number }
 export function FindPage(props: {
   fallbackCenter: [number, number] // used until geolocation / a URL center is known
   located: [number, number] | null // live geolocation, or null if unavailable
+  searchAt: [number, number] | null // the same, without its small corrections: where to search
   accuracy: number | null // GPS accuracy radius (m), for the geolocated pin
   geoNonce: number // bumps on each explicit "Locate me"
   manualOrigin: { lat: number; lon: number } | null // starting point chosen by the visitor
@@ -96,7 +98,7 @@ export function FindPage(props: {
   const routeCenter = props.route.center
   const fallback: [number, number] = routeCenter ? [routeCenter.lat, routeCenter.lon] : props.fallbackCenter
   const [area] = useState<[number, number]>(fallback)
-  const located = props.located && (props.followGeo || distanceM(props.located, area) < NEAR_AREA_M) ? props.located : null
+  const located = props.searchAt && (props.followGeo || distanceM(props.searchAt, area) < NEAR_AREA_M) ? props.searchAt : null
   const manualOrigin: [number, number] | null = props.manualOrigin ? [props.manualOrigin.lat, props.manualOrigin.lon] : null
   const origin: [number, number] = manualOrigin ?? located ?? area
   const hasFix = manualOrigin != null || located != null
@@ -104,6 +106,7 @@ export function FindPage(props: {
   const corridor = tripTo != null && hasFix
   const accuracyM = manualOrigin == null && located != null ? props.accuracy : null
   const ownLocation = manualOrigin == null && located != null
+  const pin = ownLocation ? props.located : origin // the dot does follow every correction
   const { onOwnLocation } = props
   useEffect(() => onOwnLocation(ownLocation), [ownLocation, onOwnLocation])
   const oLat = origin[0]
@@ -124,6 +127,7 @@ export function FindPage(props: {
   const lastRetry = useRef(0)
   const busy = useRef(false)
   const hasRoute = useRef(false)
+  const shown = useRef<{ query: string; at: [number, number] } | null>(null) // the search on screen
 
   // Fetch the geo candidate pool from the server — only when the origin, radius
   // or filters change. Pricing/detour/ranking happens client-side below, so
@@ -131,8 +135,6 @@ export function FindPage(props: {
   const [linked] = useState(routeCenter != null) // opened on an area
   const knownPlace = hasFix || linked
   useEffect(() => {
-    const quiet = retry !== lastRetry.current
-    lastRetry.current = retry
     const ctrl = new AbortController()
     let cancelled = false
     let answered = false
@@ -147,8 +149,16 @@ export function FindPage(props: {
     }
     const key = { lat: oLat, lon: oLon, to: to ? `${to.lat},${to.lon}` : '', filters: JSON.stringify(query) }
 
+    // In the background: a repeat, or the same search from a little further on.
+    const queryKey = key.to + key.filters
+    const prev = shown.current
+    const moved = ownLocation && prev?.query === queryKey && distanceM(prev.at, [oLat, oLon]) < QUIET_MOVE_M
+    const quiet = retry !== lastRetry.current || moved
+    lastRetry.current = retry
+
     const show = (s: SavedSearch, fromSaved: boolean) => {
       setRaw(s.results)
+      shown.current = { query: queryKey, at: [oLat, oLon] }
       setRoute(s.route)
       if (s.route && !(quiet && hasRoute.current)) setRouteNonce((n) => n + 1)
       hasRoute.current = s.route != null
@@ -172,6 +182,7 @@ export function FindPage(props: {
     const search = async () => {
       if (!quiet) {
         hasRoute.current = false
+        shown.current = null
         setLoading(true)
         setError(false)
       }
@@ -189,6 +200,7 @@ export function FindPage(props: {
       } catch {
         if (cancelled || (await showSaved())) return
         setRaw([]) // nothing that answers this search
+        shown.current = null
         setRoute(null)
         hasRoute.current = false
         setError(true)
@@ -205,7 +217,7 @@ export function FindPage(props: {
       timers.forEach(clearTimeout)
       ctrl.abort()
     }
-  }, [oLat, oLon, radius, props.filters, tripTo, corridor, knownPlace, retry])
+  }, [oLat, oLon, radius, props.filters, tripTo, corridor, knownPlace, ownLocation, retry])
 
   // Losing the connection for a few seconds is not worth mentioning. Once it is
   // back, or while we are stuck without, search again.
@@ -250,16 +262,16 @@ export function FindPage(props: {
   // Price + detour + rank entirely on the client; re-ranks instantly when the
   // car / charging profile / detour settings change (no network round-trip).
   // "Fits my car" narrows the pool to plugs the selected car accepts.
-  const chargers = useMemo(() => {
+  const ranked = useMemo(() => {
     const plugs = props.settings.car.plugs
-    const known = stale ? raw.map(asOffline) : raw
     const pool =
       props.filters.plugCompatible && plugs && plugs.length > 0
-        ? known.filter((c) => plugs.includes(c.plug_type))
-        : known
+        ? raw.filter((c) => plugs.includes(c.plug_type))
+        : raw
     return rankChargers(pool, props.settings, new Date(), RESULT_LIMIT)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [raw, stale, props.settings, props.filters.plugCompatible, fxReady])
+  }, [raw, props.settings, props.filters.plugCompatible, fxReady])
+  const chargers = useMemo(() => (stale ? ranked.map(asOffline) : ranked), [ranked, stale])
 
   const listed = useMemo(() => chargers.filter((c) => !isFree(c)), [chargers])
   const free = useMemo(() => chargers.filter(isFree), [chargers])
@@ -372,8 +384,9 @@ export function FindPage(props: {
   // Focus the map on the open charger (from the snapshot, so it's always known).
   const focus: [number, number] | null = detailCharger ? [detailCharger.lat, detailCharger.lon] : null
   // Keep the selected charger's marker on the map even if it left the results.
+  // The pins show prices, so they stay as they are when the connection is lost.
   const mapChargers =
-    detail && !chargers.some((c) => c.id === detail.id) ? [...chargers, detail] : chargers
+    detail && !ranked.some((c) => c.id === detail.id) ? [...ranked, detail] : ranked
 
   const routeLine = useMemo(() => (route ? route.points.map((p) => [p.lat, p.lon] as [number, number]) : null), [route])
   // Offered once the map has moved well away from where the list was searched.
@@ -440,7 +453,7 @@ export function FindPage(props: {
         viewNonce={viewNonce}
         focus={focus}
         focusNonce={focusNonce}
-        origin={origin}
+        origin={pin}
         showOrigin={hasFix}
         accuracyM={accuracyM}
         chargers={mapChargers}
@@ -461,6 +474,8 @@ export function FindPage(props: {
 
       <div className={`sheet ${expanded ? 'expanded' : ''}`}>
         <div className="handle"><button aria-label="toggle list" onClick={() => setExpanded((e) => !e)} /></div>
+        {/* Over the map, not in the list: coming and going must not move the rows. */}
+        {stale && chargers.length > 0 && <div className="offline-note" role="status">{t('find.offline', { time: clock(dataAt) })}</div>}
         <div className="sheet-head">
           <h2>{loading ? t('find.searching') : t('find.chargers', { count: listed.length })}</h2>
           {tripTo ? (
@@ -470,7 +485,6 @@ export function FindPage(props: {
           )}
         </div>
         <div className="list">
-          {stale && chargers.length > 0 && <div className="offline-note" role="status">{t('find.offline', { time: clock(dataAt) })}</div>}
           {error && <div className="state">{t('find.loadError')}</div>}
           {!error && !loading && chargers.length === 0 && (
             <div className="state">{props.filters.available ? t('find.emptyAvailable') : t('find.empty')}</div>

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
 import type { Charger } from '../src/api.ts'
 import { asOffline } from '../src/cluster.ts'
-import { findSaved, pickSaved, saveSearch, type SavedSearch } from '../src/saved.ts'
+import { findSaved, pickSaved, saveSearch, settle, type SavedSearch } from '../src/saved.ts'
 import { CachedSource } from '../src/tileCache.ts'
 
 // The parts of the Cache API that are used, with its oldest-first order.
@@ -111,4 +111,11 @@ test('pieces of a replaced map are not mixed with the new one', async () => {
   const before = s.calls
   await src.getBytes(2000, 10, undefined, '6000')
   assert.equal(s.calls, before + 1)
+})
+
+test('small corrections of the position do not move the search', () => {
+  const at: [number, number] = [51.0543, 3.725]
+  assert.deepEqual(settle(null, at), at)
+  assert.equal(settle(at, [51.0546, 3.7256]), at) // about 50 m
+  assert.deepEqual(settle(at, [51.0643, 3.725]), [51.0643, 3.725]) // about 1.1 km
 })

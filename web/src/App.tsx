@@ -7,6 +7,7 @@ import { useSettings } from './settings'
 import { useTheme } from './theme'
 import { ProfileBar, SettingsPanel, FilterBar, type Filters } from './ui'
 import { geocode, reverseGeocode, shortPlace, type Place } from './geocode'
+import { settle } from './saved'
 import { setResumeState, takeResumeState } from './pwa'
 
 const GITHUB_URL = 'https://github.com/jeroentrappers/charging'
@@ -106,6 +107,9 @@ export default function App() {
   const [filters, setFilters] = useState<Filters>(resumed?.filters ?? { available: false, minPower: 0, plug: '', includePrivate: false, plugCompatible: false })
   const [filtersOpen, setFiltersOpen] = useState(false) // collapsed by default to give the list room (esp. mobile)
   const [located, setLocated] = useState<[number, number] | null>(resumed?.located ?? null)
+  // Where the list is searched: follows `located`, but not its small corrections,
+  // which would reshuffle the list for a few metres.
+  const [searchAt, setSearchAt] = useState(located)
   const [accuracy, setAccuracy] = useState<number | null>(null) // GPS accuracy radius, metres
   const [geoNote, setGeoNote] = useState('')
   const [geoNonce, setGeoNonce] = useState(0) // bumps on each explicit locate -> recenter + re-follow geo
@@ -163,10 +167,12 @@ export default function App() {
   // more accurate than the best so far. This refines the location as the fix
   // converges, then stops moving it on sub-metre jitter — so the list isn't
   // re-queried on every watchPosition tick. Re-tapping "locate" re-acquires.
-  function acceptFix(p: GeolocationPosition) {
+  function acceptFix(p: GeolocationPosition, exact = false) {
     if (p.coords.accuracy >= bestAccuracy.current) return
     bestAccuracy.current = p.coords.accuracy
-    setLocated([p.coords.latitude, p.coords.longitude])
+    const at: [number, number] = [p.coords.latitude, p.coords.longitude]
+    setLocated(at)
+    setSearchAt((prev) => (exact ? at : settle(prev, at)))
     setAccuracy(p.coords.accuracy)
   }
 
@@ -174,7 +180,7 @@ export default function App() {
   function startWatch() {
     if (watchId.current != null || !navigator.geolocation) return
     watchId.current = navigator.geolocation.watchPosition(
-      acceptFix,
+      (p) => acceptFix(p),
       () => {},
       { enableHighAccuracy: true, maximumAge: 10000 },
     )
@@ -191,7 +197,7 @@ export default function App() {
     bestAccuracy.current = Infinity // fresh cycle: re-acquire from scratch
     navigator.geolocation.getCurrentPosition(
       (p) => {
-        acceptFix(p)
+        acceptFix(p, explicit)
         setGeoNote('')
         if (explicit || (!deepLinked.current && !originRef.current)) {
           setOrigin(null)
@@ -224,9 +230,9 @@ export default function App() {
   }
 
   // Name the starting point: the searched place, else the address of the tapped
-  // point or live location (debounced; located changes only when the fix
-  // improves, so this is low-volume).
-  const own = atOwnLocation ? located : null
+  // point or live location (debounced; that changes only when the
+  // visitor really is elsewhere, so this is low-volume).
+  const own = atOwnLocation ? searchAt : null
   const [online, setOnline] = useState(0) // bumps when the connection is back
   useEffect(() => {
     const on = () => setOnline((n) => n + 1)
@@ -352,6 +358,7 @@ export default function App() {
         <FindPage
           fallbackCenter={located ?? DEFAULT_CENTER}
           located={located}
+          searchAt={searchAt}
           accuracy={accuracy}
           geoNonce={geoNonce}
           followGeo={followGeo}
