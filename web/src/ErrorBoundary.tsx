@@ -44,7 +44,7 @@ export class ErrorBoundary extends Component<Props, { failed: boolean }> {
     return (
       <div className="app-error" role="alert">
         <p>{i18n.t('app.error')}</p>
-        <button className="btn primary" onClick={applyUpdate}>{i18n.t('app.reload')}</button>
+        <button className="btn primary" onClick={() => applyUpdate()}>{i18n.t('app.reload')}</button>
       </div>
     )
   }

@@ -111,6 +111,7 @@
     "freeClaimed_one": "{{count}} free according to the operator",
     "freeClaimed_other": "{{count}} free according to the operator",
     "freeNote": "The operator publishes a price of €0. We can't tell whether charging is really free or the price is just missing. Check at the charger.",
+    "offline": "No connection. Data from {{time}}, availability unknown.",
     "searchArea": "Search this area"
   },
   "avail": {
@@ -282,6 +283,7 @@
     "needOrigin": "choose a starting point to see the route",
     "share": "share",
     "copied": "link copied",
+    "searchFailed": "Place search isn't working. Check your connection.",
     "addOrigin": "Starting point…",
     "origin": "Starting point",
     "changeOrigin": "Change starting point",

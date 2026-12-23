@@ -51,9 +51,22 @@ export default defineConfig({
             options: { cacheName: 'assets', expiration: { maxEntries: 20 } },
           },
           {
-            urlPattern: ({ url }) => /\/(chargers|sessions|stats)\b/.test(url.pathname),
+            // Not the searches: the page keeps those itself, with their time (src/saved.ts).
+            urlPattern: ({ url }) => /\/(chargers|sessions|stats)\b/.test(url.pathname) && !/\/(nearby|along-route)$/.test(url.pathname),
             handler: 'NetworkFirst',
             options: { cacheName: 'api', networkTimeoutSeconds: 5, expiration: { maxAgeSeconds: 300, maxEntries: 200 } },
+          },
+          {
+            // Exchange rates: without them, prices in other currencies are missing.
+            urlPattern: ({ url, sameOrigin }) => sameOrigin && url.pathname === '/api/fx',
+            handler: 'NetworkFirst',
+            options: { cacheName: 'fx', networkTimeoutSeconds: 5, expiration: { maxAgeSeconds: 60 * 60 * 24 * 7 } },
+          },
+          {
+            // Style, fonts and icons of the map; the map itself is kept by src/tileCache.ts.
+            urlPattern: ({ url, sameOrigin }) => !sameOrigin && /^\/(styles|fonts|sprites)\//.test(url.pathname),
+            handler: 'StaleWhileRevalidate',
+            options: { cacheName: 'map-style', expiration: { maxEntries: 60, maxAgeSeconds: 60 * 60 * 24 * 30 } },
           },
           {
             urlPattern: ({ url }) => url.host.includes('tile.openstreetmap.org'),

@@ -111,6 +111,7 @@
     "freeClaimed_one": "{{count}} laut Betreiber kostenlos",
     "freeClaimed_other": "{{count}} laut Betreiber kostenlos",
     "freeNote": "Der Betreiber gibt einen Preis von 0 € an. Wir wissen nicht, ob das Laden wirklich kostenlos ist oder der Preis nur fehlt. Bitte an der Ladesäule prüfen.",
+    "offline": "Keine Verbindung. Daten von {{time}}, Verfügbarkeit unbekannt.",
     "searchArea": "In diesem Gebiet suchen"
   },
   "avail": {
@@ -282,6 +283,7 @@
     "needOrigin": "wähle einen Startpunkt, um die Route zu sehen",
     "share": "teilen",
     "copied": "Link kopiert",
+    "searchFailed": "Die Ortssuche funktioniert nicht. Prüfe deine Verbindung.",
     "addOrigin": "Startpunkt…",
     "origin": "Startpunkt",
     "changeOrigin": "Startpunkt ändern",

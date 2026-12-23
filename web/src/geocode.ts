@@ -32,6 +32,7 @@ export async function reverseGeocode(lat: number, lon: number, signal?: AbortSig
   return concise || shortPlace(r.display_name || '')
 }
 
+// Throws when the search itself failed; an empty list means nothing was found.
 export async function geocode(query: string, signal?: AbortSignal): Promise<Place[]> {
   const q = query.trim()
   if (q.length < 3) return []
@@ -45,7 +46,7 @@ export async function geocode(query: string, signal?: AbortSignal): Promise<Plac
     signal,
     headers: { Accept: 'application/json' },
   })
-  if (!res.ok) return []
+  if (!res.ok) throw new Error(`place search ${res.status}`)
   const rows: { display_name: string; lat: string; lon: string }[] = await res.json()
   return rows.map((r) => ({ label: r.display_name, lat: Number(r.lat), lon: Number(r.lon) }))
 }

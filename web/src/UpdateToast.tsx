@@ -11,7 +11,7 @@ export function UpdateToast() {
   return (
     <div className="update-toast" role="status">
       <span>{t('app.updateReady')}</span>
-      <button className="btn primary" onClick={applyUpdate}>{t('app.reload')}</button>
+      <button className="btn primary" onClick={() => applyUpdate(true)}>{t('app.reload')}</button>
       <button className="dest-x" onClick={() => setShow(false)} aria-label={t('detail.close')}>✕</button>
     </div>
   )

@@ -32,6 +32,12 @@ class LiveFeed {
         if (document.hidden) this.close()
         else this.ensure()
       })
+      // Back online: don't sit out the retry delay.
+      window.addEventListener('online', () => {
+        this.close()
+        this.retries = 0
+        this.ensure()
+      })
     }
   }
 

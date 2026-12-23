@@ -5,6 +5,7 @@ import L from 'leaflet'
 import { track, type Charger } from './api'
 import { priceColor, priceOf } from './ui'
 import { hasVectorTiles, styleUrl } from './tiles'
+import { CachedSource } from './tileCache'
 
 // MapLibre (heavy, ~300 kB) is loaded on demand the first time a vector basemap
 // is shown: register the pmtiles protocol (the style's openmaptiles source is
@@ -17,7 +18,15 @@ function loadGL(): Promise<void> {
       await import('maplibre-gl/dist/maplibre-gl.css')
       await import('@maplibre/maplibre-gl-leaflet')
       const maplibregl = maplibre.default
-      maplibregl.addProtocol('pmtiles', new pm.Protocol().tile)
+      const protocol = new pm.Protocol()
+      maplibregl.addProtocol('pmtiles', (params, ctrl) => {
+        // The style names the map file here first: read it through our cache.
+        const url = params.url.slice('pmtiles://'.length)
+        if (params.type === 'json' && !protocol.get(url)) {
+          protocol.add(new pm.PMTiles(new CachedSource(url, pm.EtagMismatch)))
+        }
+        return protocol.tile(params, ctrl)
+      })
       ;(window as unknown as { maplibregl?: unknown }).maplibregl = maplibregl
     })()
     // A failed load must not stick: let the next map try again.
@@ -53,6 +62,11 @@ type GLLayer = L.Layer & { getMaplibreMap: () => { on: (event: string, fn: () =>
 function Basemap({ dark }: { dark: boolean }) {
   const map = useMap()
   const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    const retry = () => setFailed(false)
+    window.addEventListener('online', retry)
+    return () => window.removeEventListener('online', retry)
+  }, [])
   useEffect(() => {
     if (!hasVectorTiles || failed) return
     let layer: GLLayer | null = null

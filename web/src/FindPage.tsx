@@ -2,13 +2,14 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api, loadFXRates, type Charger, type ClusterMember, type RouteGeometry } from './api'
 import { MapView } from './MapView'
-import { applyLive, findCharger, isCluster, memberView, watchIds } from './cluster'
+import { applyLive, asOffline, findCharger, isCluster, memberView, watchIds } from './cluster'
 import { liveFeed, MAX_WATCH } from './live'
 import { rankChargers } from './pricing'
 import { type Place } from './geocode'
 import type { NavState } from './url'
 import type { Settings } from './settings'
 import { isFree } from './rank'
+import { distanceM, findSaved, saveSearch, type SavedSearch } from './saved'
 import { AvailBadge, availOf, eur, km, plugLabel, priceOf, type Filters } from './ui'
 
 const ChargerDetail = lazy(() => import('./ChargerDetail').then((m) => ({ default: m.ChargerDetail })))
@@ -23,17 +24,12 @@ const RESULT_LIMIT = 50
 // A shared /@lat,lon link shows that area. Your own position is only the search
 // origin there if you are about this close to it (or ask to be located).
 const NEAR_AREA_M = 10000
+const LOST_MS = 3000 // offline this long: say so
+const SLOW_MS = 6000 // no answer yet: show a saved search meanwhile
+const GIVE_UP_MS = 45000
+const RETRY_MS = 20000
 
 interface Viewport { lat: number; lon: number; radiusM: number }
-
-// Great-circle distance in metres.
-function distanceM(a: [number, number], b: [number, number]): number {
-  const rad = Math.PI / 180
-  const h =
-    Math.sin(((b[0] - a[0]) * rad) / 2) ** 2 +
-    Math.cos(a[0] * rad) * Math.cos(b[0] * rad) * Math.sin(((b[1] - a[1]) * rad) / 2) ** 2
-  return 12742000 * Math.asin(Math.sqrt(h))
-}
 
 export function FindPage(props: {
   fallbackCenter: [number, number] // used until geolocation / a URL center is known
@@ -120,60 +116,126 @@ export function FindPage(props: {
   const originRef = useRef(origin)
   originRef.current = origin
 
+  // Without a connection the list shows what we have: `stale` from the moment the
+  // connection is lost (or a saved search is shown) until the server answers.
+  const [stale, setStale] = useState(false)
+  const [dataAt, setDataAt] = useState(0) // when the server gave us the results shown
+  const [retry, setRetry] = useState(0) // bumps to repeat the search in the background
+  const lastRetry = useRef(0)
+  const busy = useRef(false)
+  const hasRoute = useRef(false)
+
   // Fetch the geo candidate pool from the server — only when the origin, radius
   // or filters change. Pricing/detour/ranking happens client-side below, so
   // tweaking the car / charging profile / detour never refetches.
+  const [linked] = useState(routeCenter != null) // opened on an area
+  const knownPlace = hasFix || linked
   useEffect(() => {
+    const quiet = retry !== lastRetry.current
+    lastRetry.current = retry
     const ctrl = new AbortController()
-    const handle = setTimeout(async () => {
-      setLoading(true)
+    let cancelled = false
+    let answered = false
+    const timers: number[] = []
+    const f = props.filters
+    const to = tripTo && corridor ? tripTo : null
+    const query = {
+      available: f.available,
+      include_private: f.includePrivate,
+      min_power: f.minPower || undefined,
+      plug: f.plug || undefined,
+    }
+    const key = { lat: oLat, lon: oLon, to: to ? `${to.lat},${to.lon}` : '', filters: JSON.stringify(query) }
+
+    const show = (s: SavedSearch, fromSaved: boolean) => {
+      setRaw(s.results)
+      setRoute(s.route)
+      if (s.route && !(quiet && hasRoute.current)) setRouteNonce((n) => n + 1)
+      hasRoute.current = s.route != null
+      setDataAt(s.at)
+      setStale(fromSaved)
       setError(false)
-      const f = props.filters
-      try {
-        if (tripTo && corridor) {
-          // Corridor search: chargers along the route from origin to destination.
-          const r = await api.alongRoute({
-            from_lat: oLat,
-            from_lon: oLon,
-            to_lat: tripTo.lat,
-            to_lon: tripTo.lon,
-            buffer: 4000,
-            available: f.available,
-            include_private: f.includePrivate,
-            min_power: f.minPower || undefined,
-            plug: f.plug || undefined,
-            limit: 80,
-          }, ctrl.signal)
-          if (ctrl.signal.aborted) return
-          setRaw(r.results)
-          setRoute(r.route)
-          setRouteNonce((n) => n + 1)
-        } else {
-          const r = await api.nearby({
-            lat: oLat,
-            lon: oLon,
-            radius,
-            available: f.available,
-            include_private: f.includePrivate,
-            min_power: f.minPower || undefined,
-            plug: f.plug || undefined,
-            limit: CANDIDATE_POOL,
-          }, ctrl.signal)
-          if (ctrl.signal.aborted) return
-          setRaw(r.results)
-          setRoute(null)
-        }
-      } catch {
-        if (!ctrl.signal.aborted) setError(true)
-      } finally {
-        if (!ctrl.signal.aborted) setLoading(false) // else the next search owns it
+      setLoading(false)
+    }
+    const showSaved = async () => {
+      const s = await findSaved(key, !knownPlace)
+      if (cancelled || answered) return true
+      if (!s) return false
+      show(s, true)
+      if (!knownPlace && !quiet) {
+        setView({ to: [s.lat, s.lon] })
+        setViewNonce((n) => n + 1)
       }
-    }, 300)
+      return true
+    }
+
+    const search = async () => {
+      if (!quiet) {
+        hasRoute.current = false
+        setLoading(true)
+        setError(false)
+      }
+      busy.current = true
+      timers.push(window.setTimeout(() => void showSaved(), SLOW_MS), window.setTimeout(() => ctrl.abort(), GIVE_UP_MS))
+      try {
+        const r = to
+          ? await api.alongRoute({ from_lat: oLat, from_lon: oLon, to_lat: to.lat, to_lon: to.lon, buffer: 4000, limit: 80, ...query }, ctrl.signal)
+          : { route: null, ...(await api.nearby({ lat: oLat, lon: oLon, radius, limit: CANDIDATE_POOL, ...query }, ctrl.signal)) }
+        if (cancelled) return
+        answered = true
+        const s = { ...key, at: Date.now(), results: r.results, route: r.route }
+        show(s, false)
+        if (knownPlace) void saveSearch(s)
+      } catch {
+        if (cancelled || (await showSaved())) return
+        setRaw([]) // nothing that answers this search
+        setRoute(null)
+        hasRoute.current = false
+        setError(true)
+        setLoading(false)
+      } finally {
+        if (!cancelled) busy.current = false // else the next search owns it
+        timers.forEach(clearTimeout)
+      }
+    }
+    timers.push(window.setTimeout(() => void search(), 300))
     return () => {
-      clearTimeout(handle)
+      cancelled = true
+      busy.current = false
+      timers.forEach(clearTimeout)
       ctrl.abort()
     }
-  }, [oLat, oLon, radius, props.filters, tripTo, corridor])
+  }, [oLat, oLon, radius, props.filters, tripTo, corridor, knownPlace, retry])
+
+  // Losing the connection for a few seconds is not worth mentioning. Once it is
+  // back, or while we are stuck without, search again.
+  useEffect(() => {
+    let timer: number | undefined
+    const lost = () => {
+      clearTimeout(timer)
+      timer = window.setTimeout(() => setStale(true), LOST_MS)
+    }
+    const back = () => {
+      clearTimeout(timer)
+      setRetry((n) => n + 1)
+    }
+    if (!navigator.onLine) lost()
+    window.addEventListener('offline', lost)
+    window.addEventListener('online', back)
+    return () => {
+      clearTimeout(timer)
+      window.removeEventListener('offline', lost)
+      window.removeEventListener('online', back)
+    }
+  }, [])
+  const stuck = stale || error
+  useEffect(() => {
+    if (!stuck) return
+    const id = window.setInterval(() => {
+      if (!document.hidden && !busy.current) setRetry((n) => n + 1)
+    }, RETRY_MS)
+    return () => clearInterval(id)
+  }, [stuck])
 
   // Exchange rates arrive after the first results; re-price when they do.
   const [fxReady, setFxReady] = useState(false)
@@ -183,20 +245,21 @@ export function FindPage(props: {
     return () => {
       alive = false
     }
-  }, [])
+  }, [retry])
 
   // Price + detour + rank entirely on the client; re-ranks instantly when the
   // car / charging profile / detour settings change (no network round-trip).
   // "Fits my car" narrows the pool to plugs the selected car accepts.
   const chargers = useMemo(() => {
     const plugs = props.settings.car.plugs
+    const known = stale ? raw.map(asOffline) : raw
     const pool =
       props.filters.plugCompatible && plugs && plugs.length > 0
-        ? raw.filter((c) => plugs.includes(c.plug_type))
-        : raw
+        ? known.filter((c) => plugs.includes(c.plug_type))
+        : known
     return rankChargers(pool, props.settings, new Date(), RESULT_LIMIT)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [raw, props.settings, props.filters.plugCompatible, fxReady])
+  }, [raw, stale, props.settings, props.filters.plugCompatible, fxReady])
 
   const listed = useMemo(() => chargers.filter((c) => !isFree(c)), [chargers])
   const free = useMemo(() => chargers.filter(isFree), [chargers])
@@ -239,9 +302,9 @@ export function FindPage(props: {
   // What the detail shows: always priced for the user's own session, also when it
   // was opened from a link and never went through the list's ranking.
   const detail = useMemo(
-    () => (detailCharger ? rankChargers([detailCharger], props.settings, new Date(), 1)[0] : null),
+    () => (detailCharger ? rankChargers([stale ? asOffline(detailCharger) : detailCharger], props.settings, new Date(), 1)[0] : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [detailCharger, props.settings, fxReady],
+    [detailCharger, stale, props.settings, fxReady],
   )
 
   // Apply the URL to the map + open charger on load and on back/forward.
@@ -341,7 +404,7 @@ export function FindPage(props: {
           <span className="right">
             {cluster ? (
               <span className="cluster-count">
-                <span className="free">{c.group_available ?? 0}</span>/{c.group_total} {t('find.free')}
+                {stale ? <AvailBadge a="unknown" /> : <><span className="free">{c.group_available ?? 0}</span>/{c.group_total} {t('find.free')}</>}
                 <span className="chev">{open ? '▾' : '▸'}</span>
               </span>
             ) : (
@@ -407,6 +470,7 @@ export function FindPage(props: {
           )}
         </div>
         <div className="list">
+          {stale && chargers.length > 0 && <div className="offline-note" role="status">{t('find.offline', { time: clock(dataAt) })}</div>}
           {error && <div className="state">{t('find.loadError')}</div>}
           {!error && !loading && chargers.length === 0 && (
             <div className="state">{props.filters.available ? t('find.emptyAvailable') : t('find.empty')}</div>
@@ -437,6 +501,15 @@ export function FindPage(props: {
       )}
     </div>
   )
+}
+
+// The time of day, with the date when that isn't today.
+function clock(at: number): string {
+  const d = new Date(at)
+  const time: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit' }
+  return d.toDateString() === new Date().toDateString()
+    ? d.toLocaleTimeString([], time)
+    : d.toLocaleString([], { day: 'numeric', month: 'short', ...time })
 }
 
 // Trip summary in the list heading: when a destination is set (chosen from the

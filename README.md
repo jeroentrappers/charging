@@ -96,6 +96,12 @@ not strictly the nearest or the raw-cheapest:
 - **Private chargers excluded**: home / peer-to-peer points (e.g. Stroohm
   "Private"/"Home") are filtered from the public search by default (a filter
   re-includes them).
+- **Without a connection**: the last 10 searches (3 days) and the map areas viewed
+  stay available on the device, shown with their time and without availability;
+  the search repeats itself once the connection is back (`web/src/saved.ts`,
+  `web/src/tileCache.ts`).
+- **Updates**: a new version is offered, and installed by itself when the app goes
+  to the background (`web/src/pwa.ts`).
 - **Community reports** corroborated by ≥2 drivers (out-of-service / not-public /
   doesn't-exist) sink a charger to the bottom (never hidden).
 - **Charge cards (MSP)**: pick your roaming card(s) and the price becomes the

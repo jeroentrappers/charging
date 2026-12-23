@@ -97,3 +97,13 @@ export function findCharger(rows: Charger[], id: number): Charger | null {
   }
   return null
 }
+
+/** A row without a live connection: its last known availability means nothing. */
+export function asOffline(c: Charger): Charger {
+  return {
+    ...c,
+    available_count: 0,
+    availability_stale: true,
+    ...(c.members && { group_available: 0, group_busy: 0, members: c.members.map((m) => ({ ...m, status: 'unknown' as const })) }),
+  }
+}

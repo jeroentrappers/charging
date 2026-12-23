@@ -111,6 +111,7 @@
     "freeClaimed_one": "{{count}} gratuite selon l'opérateur",
     "freeClaimed_other": "{{count}} gratuites selon l'opérateur",
     "freeNote": "L'opérateur indique un prix de 0 €. Nous ne savons pas si la recharge est vraiment gratuite ou si le prix manque. Vérifiez à la borne.",
+    "offline": "Pas de connexion. Données de {{time}}, disponibilité inconnue.",
     "searchArea": "Rechercher dans cette zone"
   },
   "avail": {
@@ -282,6 +283,7 @@
     "needOrigin": "choisissez un point de départ pour voir l'itinéraire",
     "share": "partager",
     "copied": "lien copié",
+    "searchFailed": "La recherche de lieux ne fonctionne pas. Vérifiez votre connexion.",
     "addOrigin": "Point de départ…",
     "origin": "Point de départ",
     "changeOrigin": "Changer le point de départ",

@@ -111,6 +111,7 @@
     "freeClaimed_one": "{{count}} gratis volgens de uitbater",
     "freeClaimed_other": "{{count}} gratis volgens de uitbater",
     "freeNote": "De uitbater geeft een prijs van € 0 op. We weten niet of laden hier echt gratis is of dat de prijs gewoon ontbreekt. Kijk dit na aan de laadpaal.",
+    "offline": "Geen verbinding. Gegevens van {{time}}, beschikbaarheid onbekend.",
     "searchArea": "Zoek in dit gebied"
   },
   "avail": {
@@ -282,6 +283,7 @@
     "needOrigin": "kies een vertrekpunt om de route te zien",
     "share": "delen",
     "copied": "link gekopieerd",
+    "searchFailed": "Plaatsen zoeken lukt niet. Controleer je verbinding.",
     "addOrigin": "Vertrekpunt…",
     "origin": "Vertrekpunt",
     "changeOrigin": "Vertrekpunt wijzigen",
